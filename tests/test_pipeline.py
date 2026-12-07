@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 
 from totalsegmentator_mlx import run
 from totalsegmentator_mlx.imageio import save_nifti
-from totalsegmentator_mlx.models import Mode
+from totalsegmentator_mlx.models import Mode, Precision
 
 
 @pytest.mark.parametrize("fault", ["identity", "labels", "weights"])
@@ -38,6 +38,7 @@ def test_model_admission_fails_before_input(
         "missing_image",
         "text_image",
         "unknown_mode",
+        "unknown_precision",
         "string_boolean",
         "existing_output",
         "before_download",
@@ -59,6 +60,7 @@ def test_segment_rejects_bad_arguments(
     output = tmp_path / "job"
     weights: str | None = str(model_root)
     mode = "standard"
+    precision = "source-fp32"
     overwrite = False
     if problem == "missing_image":
         image = tmp_path / "absent.nii.gz"
@@ -67,6 +69,8 @@ def test_segment_rejects_bad_arguments(
         image.write_text("not a CT")
     elif problem == "unknown_mode":
         mode = "fastest"
+    elif problem == "unknown_precision":
+        precision = "fast-fp16"
     elif problem == "string_boolean":
         overwrite = cast(bool, "false")
     elif problem == "existing_output":
@@ -80,5 +84,6 @@ def test_segment_rejects_bad_arguments(
             image_path=str(image),
             output_dir=str(output),
             mode=cast(Mode, mode),
+            precision=cast(Precision, precision),
             overwrite=overwrite,
         )

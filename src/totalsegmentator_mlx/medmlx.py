@@ -11,13 +11,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 import numpy as np
+from medmlx_core.errors import InvalidInputError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
 from medmlx_core.weights import model_folder, weights_revision
 
 from totalsegmentator_mlx.labels import LABELS
-from totalsegmentator_mlx.models import PRECISION, SOURCE_PROFILE, Mode
+from totalsegmentator_mlx.models import PRECISION, PRECISIONS, SOURCE_PROFILE, Mode, Precision
 
 if TYPE_CHECKING:
     from nnunet_mlx import NiftiPrediction
@@ -51,7 +52,7 @@ class Details(TypedDict):
     backend: Literal["metal"]
     mode: Mode
     source_profile: str
-    precision: str
+    precision: Precision
     folds: list[int]
     labels: list[OutputLabel]
 
@@ -73,6 +74,7 @@ def run(
     force_split: bool = False,
     probabilities: bool = False,
     overwrite: bool = False,
+    precision: Precision = PRECISION,
 ) -> RunResult:
     """Segment a CT and write ``mask.nii.gz`` with global labels on the input grid.
 
@@ -109,6 +111,8 @@ def run(
             nnU-Net geometry and crop properties). Needs one model and no crop.
         overwrite: Replace existing outputs; an output may never be the input or a
             model file.
+        precision: ``source-fp32`` (default) follows the pinned PyTorch CPU float32
+            operation order on Metal; ``fast-fp32`` uses faster Metal/NAX convolutions.
 
     Returns:
         ``{"outputs": {role: path}, "artifacts": {...}, "details": {...}}`` with roles
@@ -125,15 +129,18 @@ def run(
     """
     from totalsegmentator_mlx.engine import Networks
 
+    _check_precision(precision)
     request, targets = _case(
         image_path, output_dir, classes=classes, mode=mode, model_part=model_part,
         roi_subset=roi_subset, robust_crop=robust_crop, body_seg=body_seg,
         force_split=force_split, probabilities=probabilities, overwrite=overwrite,
     )
     folder = model_folder("totalsegmentator", weights_path)
-    networks = Networks(retain=False)
+    networks = Networks(retain=False, precision=precision)
     try:
-        return _segment(request, targets, folder, weights_revision(folder), networks)
+        return _segment(
+            request, targets, folder, weights_revision(folder), networks, precision=precision,
+        )
     finally:
         networks.close()
 
@@ -146,13 +153,20 @@ class TotalSegmentatorModel:
     :func:`run` contract without ``weights_path``. CTs run one at a time.
     """
 
-    def __init__(self, *, weights_path: PathLike | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        weights_path: PathLike | None = None,
+        precision: Precision = PRECISION,
+    ) -> None:
         """Resolve (downloading if omitted) the weights folder; networks load lazily."""
         from totalsegmentator_mlx.engine import Networks
 
+        _check_precision(precision)
+        self._precision: Precision = precision
         self._folder = model_folder("totalsegmentator", weights_path)
         self._revision = weights_revision(self._folder)
-        self._networks: Networks | None = Networks(retain=True)
+        self._networks: Networks | None = Networks(retain=True, precision=precision)
 
     def run(
         self,
@@ -182,7 +196,9 @@ class TotalSegmentatorModel:
             roi_subset=roi_subset, robust_crop=robust_crop, body_seg=body_seg,
             force_split=force_split, probabilities=probabilities, overwrite=overwrite,
         )
-        return _segment(request, targets, self._folder, self._revision, networks)
+        return _segment(
+            request, targets, self._folder, self._revision, networks, precision=self._precision,
+        )
 
     def close(self) -> None:
         """Release the networks; later :meth:`run` calls raise ``RuntimeError``."""
@@ -199,13 +215,23 @@ class TotalSegmentatorModel:
         self.close()
 
 
-def load_model(*, weights_path: PathLike | None = None) -> TotalSegmentatorModel:
+def load_model(
+    *,
+    weights_path: PathLike | None = None,
+    precision: Precision = PRECISION,
+) -> TotalSegmentatorModel:
     """Load TotalSegmentator once to segment several CTs, or for a MedMLX cohort.
 
-    ``weights_path`` has the meaning it has in :func:`run`. Close the returned
-    model, or use it as a context manager, to release its networks.
+    ``weights_path`` and ``precision`` have the meanings they have in :func:`run`.
+    Close the returned model, or use it as a context manager, to release its networks.
     """
-    return TotalSegmentatorModel(weights_path=weights_path)
+    return TotalSegmentatorModel(weights_path=weights_path, precision=precision)
+
+
+def _check_precision(precision: str) -> None:
+    """Reject unsupported inference precision values before downloading weights."""
+    if precision not in PRECISIONS:
+        raise InvalidInputError(f"precision must be one of {', '.join(PRECISIONS)}")
 
 
 def _case(
@@ -241,6 +267,8 @@ def _segment(
     folder: Path,
     revision: str | None,
     networks: Networks,
+    *,
+    precision: Precision = PRECISION,
 ) -> RunResult:
     """Admit the models, segment, then publish this run's files together."""
     from totalsegmentator_mlx.imageio import save_nifti
@@ -277,7 +305,7 @@ def _segment(
             "backend": "metal",
             "mode": request.mode,
             "source_profile": SOURCE_PROFILE,
-            "precision": PRECISION,
+            "precision": precision,
             "folds": [0],
             "labels": [{"name": name, "value": number} for number, name in LABELS.items()],
         },

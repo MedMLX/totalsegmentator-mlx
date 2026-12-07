@@ -270,3 +270,40 @@ def test_probability_job_matches_legacy_file_path_without_writing_a_ct(
                   "shape_after_cropping_and_before_resampling", "labels", "regions_class_order"):
         assert properties[field] == baseline[field]
     assert properties["inputs"] == []
+
+
+def test_fast_fp32_precision_runs_and_records_precision(
+    tmp_path: Path, ct_data: NDArray[np.float32],
+) -> None:
+    """Opt-in precision='fast-fp32' passes through run and load_model to nnunet-mlx."""
+    root, task = tmp_path / "fast_models", 298
+    _write_synthetic_model(
+        root, task, "Dataset298_TotalSegmentator_total_6mm_1559subj",
+        trainer="nnUNetTrainer_4000epochs_NoMirroring",
+    )
+    image = tmp_path / "ct.nii.gz"
+    data = ct_data[200:209, 200:208, 40:47].astype(np.int16)
+    save_nifti(nib.Nifti1Image(data, np.diag([6.0] * 3 + [1])), image)
+
+    baseline = run(
+        image_path=image, output_dir=tmp_path / "source", weights_path=root, mode="coarse",
+    )
+    fast = run(
+        image_path=image, output_dir=tmp_path / "fast", weights_path=root,
+        mode="coarse", precision="fast-fp32",
+    )
+    assert baseline["details"]["precision"] == "source-fp32"
+    assert fast["details"]["precision"] == "fast-fp32"
+    np.testing.assert_array_equal(
+        load_nifti(Path(fast["outputs"]["mask"])).dataobj,
+        load_nifti(Path(baseline["outputs"]["mask"])).dataobj,
+    )
+    with load_model(weights_path=root, precision="fast-fp32") as model:
+        loaded = model.run(
+            image_path=image, output_dir=tmp_path / "loaded", mode="coarse",
+        )
+        assert loaded["details"]["precision"] == "fast-fp32"
+        np.testing.assert_array_equal(
+            load_nifti(Path(loaded["outputs"]["mask"])).dataobj,
+            load_nifti(Path(fast["outputs"]["mask"])).dataobj,
+        )
