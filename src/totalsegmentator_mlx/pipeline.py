@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,17 +71,39 @@ def _infer_parts(
         nib.Nifti1Image(np.asfortranarray(slab.dataobj, dtype=np.float32), slab.affine)
         for slab in slabs
     ]
+    def merge_task(part_labels: Sequence[Labels], part_task_id: int) -> None:
+        for labels, local in zip(combined, part_labels, strict=True):
+            merge_part(labels, local, part_task_id)
+
     prediction: NiftiPrediction | None = None
-    for task_id in task_ids:
-        _log.info("Predicting Dataset%d", task_id)
-        folder = model_folder(root, task_id)
-        if probabilities:
-            prediction = networks.predict_probabilities(model_images[0], folder, task_id)
-            images = [prediction.segmentation]
-        else:
-            images = networks.predict_images(model_images, folder, task_id)
-        for labels, image in zip(combined, images, strict=True):
-            merge_part(labels, cast(Labels, np.asanyarray(image.dataobj)), task_id)
+    if probabilities or len(task_ids) <= 1:
+        for task_id in task_ids:
+            _log.info("Predicting Dataset%d", task_id)
+            folder = model_folder(root, task_id)
+            if probabilities:
+                prediction = networks.predict_probabilities(model_images[0], folder, task_id)
+                images = [prediction.segmentation]
+            else:
+                images = networks.predict_images(model_images, folder, task_id)
+            merge_task([cast(Labels, np.asanyarray(image.dataobj)) for image in images], task_id)
+        return combined, prediction
+
+    # Overlap CPU merging of part k with Metal loading and inference for part k+1.
+    with ThreadPoolExecutor(max_workers=1) as merger:
+        pending: Future[None] | None = None
+        try:
+            for task_id in task_ids:
+                _log.info("Predicting Dataset%d", task_id)
+                folder = model_folder(root, task_id)
+                images = networks.predict_images(model_images, folder, task_id)
+                part_labels = [cast(Labels, np.asanyarray(image.dataobj)) for image in images]
+                if pending is not None:
+                    previous, pending = pending, None
+                    previous.result()
+                pending = merger.submit(merge_task, part_labels, task_id)
+        finally:
+            if pending is not None:
+                pending.result()
     return combined, prediction
 
 
