@@ -70,7 +70,7 @@ def test_segment_rejects_bad_arguments(
     elif problem == "unknown_mode":
         mode = "fastest"
     elif problem == "unknown_precision":
-        precision = "fast-fp16"
+        precision = "fast-bf16"
     elif problem == "string_boolean":
         overwrite = cast(bool, "false")
     elif problem == "existing_output":

@@ -307,3 +307,17 @@ def test_fast_fp32_precision_runs_and_records_precision(
             load_nifti(Path(loaded["outputs"]["mask"])).dataobj,
             load_nifti(Path(fast["outputs"]["mask"])).dataobj,
         )
+    fast16 = run(
+        image_path=image, output_dir=tmp_path / "fast16", weights_path=root,
+        mode="coarse", precision="fast-fp16",
+    )
+    assert fast16["details"]["precision"] == "fast-fp16"
+    with load_model(weights_path=root, precision="fast-fp16") as model16:
+        loaded16 = model16.run(
+            image_path=image, output_dir=tmp_path / "loaded16", mode="coarse",
+        )
+        assert loaded16["details"]["precision"] == "fast-fp16"
+        np.testing.assert_array_equal(
+            load_nifti(Path(loaded16["outputs"]["mask"])).dataobj,
+            load_nifti(Path(fast16["outputs"]["mask"])).dataobj,
+        )

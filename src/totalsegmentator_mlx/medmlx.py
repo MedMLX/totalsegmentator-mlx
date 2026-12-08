@@ -112,7 +112,8 @@ def run(
         overwrite: Replace existing outputs; an output may never be the input or a
             model file.
         precision: ``source-fp32`` (default) follows the pinned PyTorch CPU float32
-            operation order on Metal; ``fast-fp32`` uses faster Metal/NAX convolutions.
+            operation order on Metal; ``fast-fp32`` and ``fast-fp16`` use faster
+            Metal/NAX convolutions.
 
     Returns:
         ``{"outputs": {role: path}, "artifacts": {...}, "details": {...}}`` with roles
