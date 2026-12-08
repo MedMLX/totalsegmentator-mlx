@@ -89,8 +89,9 @@ class Networks:
     ) -> list[nib.Nifti1Image]:
         """Return each image's local labels on its own grid, in order.
 
-        ``images`` are float32 CT on the model grid (1.5, 3 or 6 mm); labels are the
-        model's own IDs (``model_labels(task_id)``), not yet merged into global IDs.
+        ``images`` are CT slabs (int32 or float32) on the model grid (1.5, 3 or 6 mm);
+        labels are the model's own IDs (``model_labels(task_id)``), not yet merged into
+        global IDs.
         """
         with _runtime_lock:
             key = folder.resolve(), task_id
@@ -121,6 +122,10 @@ class Networks:
         with _runtime_lock:
             self._loaded.clear()
             _clear_mlx_cache()
+
+    def is_loaded(self, folder: Path, task_id: int) -> bool:
+        """Return whether ``(folder, task_id)`` is currently cached in memory."""
+        return (folder.resolve(), task_id) in self._loaded
 
     def _network(self, key: NetworkKey) -> ModelFolderPredictor:
         predictor = self._loaded.get(key)

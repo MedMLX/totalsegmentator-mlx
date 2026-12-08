@@ -36,7 +36,7 @@ authors = [
   { name = "Alfredo Sandoval Jr." },
 ]
 dependencies = [
-  "medmlx-core[nifti]>=0.3.3,<0.4",
+  "medmlx-core[nifti]>=0.3.5,<0.4",
   "mlx==0.32.5; platform_system == 'Darwin' and platform_machine == 'arm64'",
   "nnunet-mlx>=0.11.0,<0.12",
   "nibabel>=5.3,<6",

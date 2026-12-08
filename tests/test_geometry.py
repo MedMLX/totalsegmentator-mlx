@@ -15,9 +15,9 @@ from medmlx_core.volumes import NiftiHeader
 from nifti_io import load_nifti
 from numpy.typing import NDArray
 
-from totalsegmentator_mlx import run
+from totalsegmentator_mlx import resampling, run
 from totalsegmentator_mlx.geometry import join_slabs, resample_ct, split_ct
-from totalsegmentator_mlx.imageio import ImageWriter
+from totalsegmentator_mlx.imageio import save_nifti
 from totalsegmentator_mlx.resampling import cubic_zoom, nearest_labels
 
 
@@ -100,20 +100,101 @@ def test_ct_resampling_preserves_scaled_int32_values_and_affine(
     np.testing.assert_array_equal(actual.affine, expected_affine)
 
 
-@pytest.mark.parametrize("order", ["C", "F"])
+@settings(max_examples=24, derandomize=True)
+@given(
+    depth=st.integers(60, 140),
+    width=st.integers(1, 5),
+    height=st.integers(1, 5),
+    order=st.sampled_from(("C", "F")),
+    dtype=st.sampled_from((np.int16, np.int32)),
+)
 def test_split_ct_keeps_native_integer_slab_views(
-    order: Literal["C", "F"], ct_data: NDArray[np.float32],
+    depth: int,
+    width: int,
+    height: int,
+    order: Literal["C", "F"],
+    dtype: type[np.int16] | type[np.int32],
 ) -> None:
-    """Split an already resampled CT without allocating another full-volume dtype."""
-    values = np.array(ct_data[200:203, 200:205, :90], dtype=np.int32, order=order)
+    """Split a staged CT into views without allocating a float64 copy."""
+    shape = (width, height, depth)
+    values = np.array(np.arange(width * height * depth).reshape(shape), dtype=dtype, order=order)
     image = nib.Nifti1Image(values, np.diag([1.5, 1.5, 1.5, 1.0]))
     slabs = split_ct(image, force_split=True, multimodel=True)
-    for slab, interval in zip(slabs, (slice(0, 50), slice(11, 80), slice(41, 90)), strict=True):
+    third = depth // 3
+    intervals = (
+        slice(0, third + 20),
+        slice(third - 19, 2 * third + 20),
+        slice(2 * third - 19, depth),
+    )
+    for slab, interval in zip(slabs, intervals, strict=True):
         actual = np.asanyarray(slab.dataobj)
-        assert actual.dtype == np.int32
+        assert actual.dtype == np.dtype(dtype)
         assert np.shares_memory(actual, values)
         np.testing.assert_array_equal(actual, values[:, :, interval])
         np.testing.assert_array_equal(slab.affine, image.affine)
+
+
+@settings(max_examples=32, derandomize=True, deadline=None)
+@given(
+    shape=st.tuples(st.integers(1, 8), st.integers(1, 8), st.integers(1, 8)),
+    factors=st.tuples(
+        st.floats(0.5, 2.0, allow_nan=False, allow_infinity=False),
+        st.floats(0.5, 2.0, allow_nan=False, allow_infinity=False),
+        st.floats(0.5, 2.0, allow_nan=False, allow_infinity=False),
+    ),
+    order=st.sampled_from(("C", "F")),
+    big_endian=st.booleans(),
+    force_slabs=st.booleans(),
+)
+def test_cubic_zoom_matches_scipy_bit_for_bit(
+    shape: tuple[int, int, int],
+    factors: tuple[float, float, float],
+    order: Literal["C", "F"],
+    big_endian: bool,
+    force_slabs: bool,
+) -> None:
+    """Match SciPy 3D cubic zoom bit-for-bit in both single-slab and multi-slab modes."""
+    target = tuple(round(size * factor) for size, factor in zip(shape, factors, strict=True))
+    if any(dim < 1 for dim in target):
+        return
+    rng = np.random.default_rng(sum(shape) + int(big_endian))
+    values = np.array(
+        rng.normal(-400.0, 500.0, shape), dtype=">f8" if big_endian else np.float64, order=order
+    )
+    zoom_factors = np.asarray(factors, dtype=np.float64)
+    expected = scipy_zoom(values, zoom_factors, order=3, mode="nearest")
+    with pytest.MonkeyPatch.context() as patch:
+        if force_slabs:
+            patch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 0)
+            patch.setattr(resampling, "_CUBIC_SLAB_BYTES", 1)
+        actual = cubic_zoom(values, zoom_factors)
+    assert actual.dtype == np.float64
+    np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
+
+
+def test_cubic_zoom_multi_slab_exercises_interior_halo_offsets() -> None:
+    """Force >40-plane interior slabs so left/right halo margins and x_shift are covered."""
+    shape = (96, 8, 7)
+    factors = np.array([0.85, 1.1, 0.9], dtype=np.float64)
+    values = np.random.default_rng(11).normal(-200.0, 300.0, shape).astype(np.float64)
+    expected = scipy_zoom(values, factors, order=3, mode="nearest")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 0)
+        patch.setattr(resampling, "_CUBIC_SLAB_BYTES", 1)
+        actual = cubic_zoom(values, factors)
+    np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
+
+
+def test_cubic_zoom_multi_slab_exact_integer_scale_boundary() -> None:
+    """Slab upper-bound calculation keeps padding shift aligned at nx=243, nt=95."""
+    values = np.random.default_rng(0).normal(size=(243, 8, 8)).astype(np.float64)
+    factors = np.array([95.0 / 243.0, 1.0, 1.0], dtype=np.float64)
+    expected = scipy_zoom(values, factors, order=3, mode="nearest")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 1)
+        patch.setattr(resampling, "_CUBIC_SLAB_BYTES", 64 * 1024)
+        actual = cubic_zoom(values, factors)
+    np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
 
 
 @settings(derandomize=True)
@@ -229,7 +310,7 @@ def test_forced_split_export_preserves_source_geometry(
     header.set_xyzt_units(unit)
     header.set_sform(affine, code=0 if forms == "qform" else 1)
     header.set_qform(affine, code=0 if forms == "sform" else 1)
-    cast(ImageWriter, image).to_filename(path)
+    save_nifti(image, path)
     source = load_nifti(path)
 
     assert source.affine is not None

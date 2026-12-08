@@ -66,11 +66,6 @@ def _infer_parts(
     arrays and reader/crop properties come from nnU-Net's in-memory boundary.
     """
     combined = [np.zeros(slab.shape, dtype=np.uint8, order="F") for slab in slabs]
-    # XYZ Fortran storage is dense CZYX to the engine, shared by all five parts.
-    model_images = [
-        nib.Nifti1Image(np.asfortranarray(slab.dataobj, dtype=np.float32), slab.affine)
-        for slab in slabs
-    ]
     def merge_task(part_labels: Sequence[Labels], part_task_id: int) -> None:
         for labels, local in zip(combined, part_labels, strict=True):
             merge_part(labels, local, part_task_id)
@@ -81,10 +76,10 @@ def _infer_parts(
             _log.info("Predicting Dataset%d", task_id)
             folder = model_folder(root, task_id)
             if probabilities:
-                prediction = networks.predict_probabilities(model_images[0], folder, task_id)
+                prediction = networks.predict_probabilities(slabs[0], folder, task_id)
                 images = [prediction.segmentation]
             else:
-                images = networks.predict_images(model_images, folder, task_id)
+                images = networks.predict_images(slabs, folder, task_id)
             merge_task([cast(Labels, np.asanyarray(image.dataobj)) for image in images], task_id)
         return combined, prediction
 
@@ -95,7 +90,7 @@ def _infer_parts(
             for task_id in task_ids:
                 _log.info("Predicting Dataset%d", task_id)
                 folder = model_folder(root, task_id)
-                images = networks.predict_images(model_images, folder, task_id)
+                images = networks.predict_images(slabs, folder, task_id)
                 part_labels = [cast(Labels, np.asanyarray(image.dataobj)) for image in images]
                 if pending is not None:
                     previous, pending = pending, None
@@ -354,7 +349,9 @@ def run_request(
             result = source_labels(labels, source)
     if request.filter_labels:
         values = np.asanyarray(result.dataobj)
-        filtered = np.where(np.isin(values, list(request.selected)), values, 0).astype(np.uint8)
-        result = nib.Nifti1Image(filtered, result.affine, result.header)
+        lookup = np.zeros(256, dtype=np.uint8)
+        selected = np.fromiter(request.selected, dtype=np.uint8, count=len(request.selected))
+        lookup[selected] = selected
+        result = nib.Nifti1Image(lookup[values], result.affine, result.header)
     add_label_table(result, request.selected)
     return result, prediction

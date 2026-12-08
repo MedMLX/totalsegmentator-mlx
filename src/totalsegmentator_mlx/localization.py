@@ -7,6 +7,7 @@ from importlib import import_module
 from typing import cast
 
 import numpy as np
+from medmlx_core.postprocess import keep_largest_component
 from numpy.typing import NDArray
 
 from totalsegmentator_mlx.geometry import Labels
@@ -36,10 +37,10 @@ def clean_body(labels: Labels, zooms: tuple[float, ...]) -> Labels:
     ``zooms`` are the model grid's float32 NIfTI header zooms.
     """
     trunc, extremities = 1, 2
-    components, count = _components(labels == trunc)
-    if count:
-        sizes = np.bincount(np.ravel(components))[1:]
-        labels[(labels == trunc) & (components != np.argmax(sizes) + 1)] = 0
+    trunc_mask = labels == trunc
+    if trunc_mask.any():
+        keep = keep_largest_component(trunc_mask, connectivity=1, keep_ties=False)
+        labels[trunc_mask & ~keep] = 0
     components, count = _components(labels == extremities)
     if count:
         sizes = np.bincount(np.ravel(components))
@@ -57,4 +58,10 @@ def localization_mask(labels: Labels, roi_ids: set[int] | None) -> NDArray[np.bo
     from the rough ``total`` segmentation; ``None`` selects every nonzero body label.
     Returns a boolean mask on the same grid.
     """
-    return labels > 0 if roi_ids is None else np.isin(labels, list(roi_ids))
+    if roi_ids is None:
+        return labels > 0
+    lookup = np.zeros(256, dtype=np.bool_)
+    valid = [label for label in roi_ids if 0 <= label < 256]
+    if valid:
+        lookup[valid] = True
+    return lookup[labels]

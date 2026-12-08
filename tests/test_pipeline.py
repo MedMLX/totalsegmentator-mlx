@@ -1,17 +1,23 @@
-"""Runner argument rejection and model admission, before any inference."""
+"""Runner argument rejection, publication atomicity, cleanup, and label-merge invariants."""
 
+import os
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import Literal, NoReturn, cast
 
 import nibabel as nib
 import numpy as np
 import pytest
-from medmlx_core.errors import AssetNotReadyError, InvalidInputError
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
+from medmlx_core.volumes import save_nifti
 from numpy.typing import NDArray
 
-from totalsegmentator_mlx import run
-from totalsegmentator_mlx.imageio import save_nifti
-from totalsegmentator_mlx.models import Mode, Precision
+from totalsegmentator_mlx import engine, medmlx, run
+from totalsegmentator_mlx.labels import LABELS, PART_LABELS
+from totalsegmentator_mlx.localization import clean_body, localization_mask
+from totalsegmentator_mlx.models import Mode, Precision, model_labels
+from totalsegmentator_mlx.output import merge_part
 
 
 @pytest.mark.parametrize("fault", ["identity", "labels", "weights"])
@@ -87,3 +93,331 @@ def test_segment_rejects_bad_arguments(
             precision=cast(Precision, precision),
             overwrite=overwrite,
         )
+
+
+@settings(max_examples=24, derandomize=True)
+@given(
+    retain=st.booleans(),
+    load_fails=st.booleans(),
+    prepare_fails=st.booleans(),
+    body_fails=st.booleans(),
+    warmup=st.booleans(),
+)
+def test_prepare_first_cleans_up_and_joins_worker_on_failure(
+    tmp_path_factory: pytest.TempPathFactory,
+    retain: bool,
+    load_fails: bool,
+    prepare_fails: bool,
+    body_fails: bool,
+    warmup: bool,
+) -> None:
+    """Release MLX cache and join the prepare worker across all failure combinations."""
+
+    class LoadFailure(RuntimeError):
+        pass
+
+    class PrepareFailure(RuntimeError):
+        pass
+
+    class BodyFailure(RuntimeError):
+        pass
+
+    worker_finished = False
+    cache_clears = 0
+    folder = tmp_path_factory.mktemp("prepare-first")
+
+    def fake_load(_folder: Path, _task_id: int, *, precision: Precision = "source-fp32") -> object:
+        if load_fails:
+            raise LoadFailure("load failed")
+        return object()
+
+    def fake_warm_up(_predictor: object, _task_id: int) -> None:
+        pass
+
+    def fake_clear() -> None:
+        nonlocal cache_clears
+        cache_clears += 1
+
+    def prepare() -> str:
+        nonlocal worker_finished
+        try:
+            if prepare_fails:
+                raise PrepareFailure("prepare failed")
+            return "prepared"
+        finally:
+            worker_finished = True
+
+    networks = engine.Networks(retain=retain)
+    empty_warmed: set[tuple[int, Precision]] = set()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(engine, "load_predictor", fake_load)
+        patch.setattr(engine, "_warm_up", fake_warm_up)
+        patch.setattr(engine, "_clear_mlx_cache", fake_clear)
+        patch.setattr(engine, "_warmed", empty_warmed)
+        expected_error: type[Exception] | None = (
+            LoadFailure
+            if load_fails
+            else PrepareFailure
+            if prepare_fails
+            else BodyFailure
+            if body_fails
+            else None
+        )
+        if expected_error is None:
+            with networks.prepare_first(folder, 298, prepare, warmup=warmup) as result:
+                assert result == "prepared"
+        else:
+            with (
+                pytest.raises(expected_error),
+                networks.prepare_first(folder, 298, prepare, warmup=warmup),
+            ):
+                if body_fails:
+                    raise BodyFailure("body failed")
+
+    assert worker_finished
+    if not retain or load_fails or prepare_fails:
+        assert not networks.is_loaded(folder, 298)
+    else:
+        assert networks.is_loaded(folder, 298)
+    if not retain:
+        assert cache_clears >= 1
+    else:
+        assert cache_clears == 0
+
+
+type ExistingKind = Literal["absent", "file", "symlink", "dangling_symlink"]
+type FailStage = Literal["none", "write_prob", "replace_second"]
+
+
+class _StubPrediction:
+    def __init__(self, segmentation: nib.Nifti1Image) -> None:
+        self.segmentation = segmentation
+        self.probabilities = np.ones((2, 4, 4, 4), dtype=np.float32)
+        self.properties: dict[str, object] = {"spacing": (6.0, 6.0, 6.0), "inputs": []}
+
+
+class _StubPredictor:
+    def predict_nifti(self, source: nib.Nifti1Image) -> nib.Nifti1Image:
+        return nib.Nifti1Image(np.ones(source.shape, dtype=np.uint8), source.affine)
+
+    def predict_nifti_probabilities(self, source: nib.Nifti1Image) -> _StubPrediction:
+        return _StubPrediction(self.predict_nifti(source))
+
+
+@settings(max_examples=24, derandomize=True, deadline=None)
+@given(
+    existing_states=st.tuples(
+        st.sampled_from(("absent", "file", "symlink", "dangling_symlink")),
+        st.sampled_from(("absent", "file", "symlink", "dangling_symlink")),
+        st.sampled_from(("absent", "file", "symlink", "dangling_symlink")),
+    ),
+    overwrite=st.booleans(),
+    probabilities=st.booleans(),
+    fail_stage=st.sampled_from(("none", "write_prob", "replace_second")),
+)
+def test_run_publication_handles_links_and_restores_on_failure(
+    tmp_path_factory: pytest.TempPathFactory,
+    geometry_model_root: Path,
+    existing_states: tuple[ExistingKind, ExistingKind, ExistingKind],
+    overwrite: bool,
+    probabilities: bool,
+    fail_stage: FailStage,
+) -> None:
+    """Enforce dangling-link checks, atomic multi-file publish, and rollback on failure."""
+    root = tmp_path_factory.mktemp("publish-case")
+    ct_path = root / "ct.nii.gz"
+    save_nifti(
+        nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.int16), np.diag([6.0] * 3 + [1.0])),
+        ct_path,
+    )
+    out_dir = root / "out"
+    out_dir.mkdir()
+    names = ("mask.nii.gz", "probabilities.npz", "probabilities.pkl")
+    targets_dir = root / "link-targets"
+    targets_dir.mkdir()
+    prior_bytes: dict[Path, bytes] = {}
+    prior_links: dict[Path, Path] = {}
+    link_sentinel: dict[Path, bytes] = {}
+
+    for name, kind in zip(names, existing_states, strict=True):
+        path = out_dir / name
+        if kind == "file":
+            payload = f"old-{name}".encode()
+            path.write_bytes(payload)
+            prior_bytes[path] = payload
+        elif kind == "symlink":
+            pointed = targets_dir / f"target-{name}"
+            payload = f"linked-{name}".encode()
+            pointed.write_bytes(payload)
+            path.symlink_to(pointed)
+            prior_links[path] = pointed
+            link_sentinel[pointed] = payload
+        elif kind == "dangling_symlink":
+            missing = targets_dir / f"missing-{name}"
+            path.symlink_to(missing)
+            prior_links[path] = missing
+
+    def stub_load(
+        _folder: Path, _task_id: int, *, precision: Precision = "source-fp32"
+    ) -> _StubPredictor:
+        return _StubPredictor()
+
+    any_existing = any(kind != "absent" for kind in existing_states)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(engine, "_load_predictor", stub_load)
+        if not overwrite and any_existing:
+            with pytest.raises(InvalidInputError):
+                run(
+                    image_path=ct_path,
+                    output_dir=out_dir,
+                    weights_path=geometry_model_root,
+                    mode="coarse",
+                    probabilities=probabilities,
+                    overwrite=False,
+                )
+        elif fail_stage == "write_prob" and probabilities:
+
+            def fail_prob(_pred: object, _path: Path) -> None:
+                raise OSError("injected probability write failure")
+
+            patch.setattr(medmlx, "_save_probabilities", fail_prob)
+            with pytest.raises(OSError, match="injected probability write failure"):
+                run(
+                    image_path=ct_path,
+                    output_dir=out_dir,
+                    weights_path=geometry_model_root,
+                    mode="coarse",
+                    probabilities=True,
+                    overwrite=overwrite,
+                )
+        elif fail_stage == "replace_second" and probabilities:
+            real_replace = os.replace
+            replaced = 0
+
+            def fail_second_replace(src: Path | str, dst: Path | str) -> None:
+                nonlocal replaced
+                if Path(dst).parent == out_dir:
+                    replaced += 1
+                    if replaced == 2:
+                        raise OSError("injected replace failure")
+                real_replace(src, dst)
+
+            patch.setattr("medmlx_core.files.os.replace", fail_second_replace)
+            with pytest.raises(OSError, match="injected replace failure"):
+                run(
+                    image_path=ct_path,
+                    output_dir=out_dir,
+                    weights_path=geometry_model_root,
+                    mode="coarse",
+                    probabilities=True,
+                    overwrite=overwrite,
+                )
+        else:
+            result = run(
+                image_path=ct_path,
+                output_dir=out_dir,
+                weights_path=geometry_model_root,
+                mode="coarse",
+                classes=["spleen"],
+                probabilities=probabilities,
+                overwrite=overwrite,
+            )
+            assert (out_dir / "mask.nii.gz").is_file()
+            assert not (out_dir / "mask.nii.gz").is_symlink()
+            assert Path(result["outputs"]["mask"]) == (out_dir / "mask.nii.gz").resolve()
+            assert (out_dir / "probabilities.npz").exists() is probabilities
+            assert (out_dir / "probabilities.pkl").exists() is probabilities
+            assert not (out_dir / "probabilities.npz").is_symlink()
+            assert not (out_dir / "probabilities.pkl").is_symlink()
+            for pointed, payload in link_sentinel.items():
+                assert pointed.read_bytes() == payload
+            assert not list(out_dir.glob(".medmlx-staging-*"))
+            return
+
+    # On any rejection or rollback failure, every prior file and symlink must remain intact.
+    for path, payload in prior_bytes.items():
+        assert path.read_bytes() == payload
+    for path, pointed in prior_links.items():
+        assert path.is_symlink() and path.readlink() == pointed
+    for name, kind in zip(names, existing_states, strict=True):
+        if kind == "absent":
+            assert not (out_dir / name).exists() and not (out_dir / name).is_symlink()
+    assert not list(out_dir.glob(".medmlx-staging-*"))
+
+
+@settings(max_examples=32, derandomize=True)
+@given(
+    shape=st.tuples(st.integers(1, 5), st.integers(1, 5), st.integers(1, 5)),
+    order=st.sampled_from(("C", "F")),
+    dtype=st.sampled_from((np.uint8, np.int16, np.int32)),
+    task_ids=st.lists(
+        st.sampled_from((291, 292, 293, 294, 295, 297, 298, 300)), min_size=1, max_size=4
+    ),
+    inject_invalid=st.booleans(),
+)
+def test_merge_part_matches_reference_priority_and_is_atomic_on_error(
+    shape: tuple[int, int, int],
+    order: Literal["C", "F"],
+    dtype: type[np.uint8] | type[np.int16] | type[np.int32],
+    task_ids: list[int],
+    inject_invalid: bool,
+) -> None:
+    """Later nonzero parts overwrite earlier ones, background stays, errors keep combined intact."""
+    rng = np.random.default_rng(sum(shape) + len(task_ids))
+    combined = np.zeros(shape, dtype=np.uint8, order=order)
+    expected = np.zeros(shape, dtype=np.uint8)
+    global_ids = {name: number for number, name in LABELS.items()}
+
+    for task_id in task_ids:
+        part = model_labels(task_id)
+        max_id = max(part)
+        local = np.array(
+            rng.integers(0, max_id + 1, size=shape), dtype=dtype, order=order
+        )
+        # Ensure at least some zeros so background preservation is exercised.
+        local.flat[0] = 0
+        merge_part(combined, local, task_id)
+        for idx, value in np.ndenumerate(local):
+            val = int(value)
+            if val != 0:
+                expected[idx] = global_ids[part[val]] if task_id in PART_LABELS else val
+    np.testing.assert_array_equal(combined, expected)
+
+    if inject_invalid:
+        bad_task = task_ids[-1]
+        bad_val = -1 if dtype is not np.uint8 else max(model_labels(bad_task)) + 1
+        bad_local = np.zeros(shape, dtype=dtype, order=order)
+        bad_local.flat[-1] = bad_val
+        before = combined.copy()
+        with pytest.raises(ModelExecutionError):
+            merge_part(combined, bad_local, bad_task)
+        np.testing.assert_array_equal(combined, before)
+
+
+def test_clean_body_and_localization_mask_match_upstream_thresholds() -> None:
+    """Keep largest 6-connected trunk, filter extremities <= 50,000 mm^3, and mask ROIs."""
+    labels = np.zeros((10, 10, 10), dtype=np.uint8)
+    # Two disconnected trunk (1) components: size 3 (first) and size 4 (second)
+    labels[0, 0, 0:3] = 1
+    labels[5, 5, 5:9] = 1
+    # Two extremity (2) components on 6 mm grid (216 mm^3/voxel): 231 <= 50000/216, 232 > 50000/216
+    small_ext = np.zeros((10, 10, 10), dtype=np.uint8)
+    small_ext[1, :, :] = 2  # 100 voxels = 21,600 mm^3 -> removed
+    labels[1, :, :] = 2
+    big = np.zeros((10, 10, 10), dtype=np.uint8)
+    big[6:9, 0:8, 0:10] = 2  # 240 voxels = 51,840 mm^3 -> kept
+    labels = np.where(big == 2, 2, labels).astype(np.uint8)
+    # Re-stamp trunk so disjoint
+    labels[0, 0, 0:3] = 1
+    labels[5, 5, 5:9] = 1
+
+    cleaned = clean_body(labels, (6.0, 6.0, 6.0))
+    assert np.count_nonzero(cleaned == 1) == 4
+    assert np.all(cleaned[5, 5, 5:9] == 1)
+    assert np.all(cleaned[1, :, :] == 0)
+    assert np.count_nonzero(cleaned == 2) == 240
+
+    mask = localization_mask(cleaned, {2})
+    np.testing.assert_array_equal(mask, cleaned == 2)
+    all_fg = localization_mask(cleaned, None)
+    np.testing.assert_array_equal(all_fg, cleaned > 0)
