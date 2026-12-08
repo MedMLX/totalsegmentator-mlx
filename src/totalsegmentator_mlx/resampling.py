@@ -1,4 +1,4 @@
-"""CPU resampling in voxel (x, y, z) order with SciPy nearest boundaries."""
+"""Volume resampling in voxel (x, y, z) order with SciPy nearest boundaries."""
 
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -7,6 +7,7 @@ from itertools import pairwise
 from typing import Literal, Protocol, cast
 
 import numpy as np
+from medmlx_core.metal_resample import nearest_labels as gather_labels
 from numpy.typing import NDArray
 
 _CUBIC_WORKERS = min(16, os.cpu_count() or 1)
@@ -146,18 +147,4 @@ def nearest_labels(
         for axis, (target, flip) in enumerate(transform):
             axes[int(target)] = axis
             vectors[int(target)] = indices[axis][::-1] if flip == -1 else indices[axis]
-    output_shape = tuple(len(vector) for vector in vectors)
-    # A dense C-order ZYX gather gives the XYZ result with contiguous NIfTI planes.
-    reversed_labels = np.ascontiguousarray(labels.transpose(*axes[::-1]))
-    output = np.empty(output_shape[::-1], dtype=np.uint8)
-    rows, columns = np.ix_(vectors[1], vectors[0])
-
-    def sample_slab(lower: int) -> None:
-        """Copy nearest-neighbor label indices into one output slab."""
-        upper = min(lower + 8, output_shape[2])
-        planes = reversed_labels[vectors[2][lower:upper]]
-        output[lower:upper] = planes[:, rows, columns]
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        list(pool.map(sample_slab, range(0, output_shape[2], 8)))
-    return output.T
+    return gather_labels(labels.transpose(*axes[::-1]), vectors[::-1]).T
