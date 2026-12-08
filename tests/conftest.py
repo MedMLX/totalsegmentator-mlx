@@ -27,7 +27,17 @@ def model_root(tmp_path: Path) -> Path:
     The folders pass admission (``validate_models``) but hold no real network, so tests
     must stub the engine.
     """
-    root = tmp_path / "models"
+    return _write_model_root(tmp_path / "models")
+
+
+@pytest.fixture(scope="module")
+def geometry_model_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Share model metadata across generated geometry examples that only read it."""
+    return _write_model_root(tmp_path_factory.mktemp("geometry-models"))
+
+
+def _write_model_root(root: Path) -> Path:
+    """Write the shared metadata for the controlled predictors."""
     for task_id in TASK_SPACING:
         labels = model_labels(task_id)
         folder = root / str(task_id)
