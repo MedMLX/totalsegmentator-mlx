@@ -75,6 +75,8 @@ class Networks:
                             _warmed.add(warm_key)
                         prepared = pending.result()
                         self._loaded[key] = predictor
+                        # The first prediction can now release its weights before part two loads.
+                        predictor = None
                     yield prepared
                 finally:
                     # A failed prepare or load still frees the predictor's buffers.
@@ -83,6 +85,19 @@ class Networks:
                         self._release(key)
                 return
         yield prepare()
+
+    def with_part[T](
+        self, folder: Path, task_id: int, operation: Callable[[ModelFolderPredictor], T],
+    ) -> T:
+        """Run an operation with one network under the process-wide Metal lock."""
+        with _runtime_lock:
+            key = folder.resolve(), task_id
+            predictor = self._network(key)
+            try:
+                return operation(predictor)
+            finally:
+                del predictor
+                self._release(key)
 
     def predict_images(
         self, images: Sequence[nib.Nifti1Image], folder: Path, task_id: int
@@ -93,29 +108,18 @@ class Networks:
         labels are the model's own IDs (``model_labels(task_id)``), not yet merged into
         global IDs.
         """
-        with _runtime_lock:
-            key = folder.resolve(), task_id
-            predictor = self._network(key)
-            try:
-                labels = [predictor.predict_nifti(image) for image in images]
-                _warmed.add((task_id, self._precision))
-                return labels
-            finally:
-                del predictor
-                self._release(key)
+        def predict(predictor: ModelFolderPredictor) -> list[nib.Nifti1Image]:
+            labels = [predictor.predict_nifti(image) for image in images]
+            _warmed.add((task_id, self._precision))
+            return labels
+
+        return self.with_part(folder, task_id, predict)
 
     def predict_probabilities(
         self, image: nib.Nifti1Image, folder: Path, task_id: int
     ) -> NiftiPrediction:
         """Return labels plus reader-grid probabilities and properties for one image."""
-        with _runtime_lock:
-            key = folder.resolve(), task_id
-            predictor = self._network(key)
-            try:
-                return predictor.predict_nifti_probabilities(image)
-            finally:
-                del predictor
-                self._release(key)
+        return self.with_part(folder, task_id, lambda p: p.predict_nifti_probabilities(image))
 
     def close(self) -> None:
         """Release every retained network and MLX's free-buffer cache."""

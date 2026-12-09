@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 from nifti_io import load_nifti
 
-from totalsegmentator_mlx import run
+from totalsegmentator_mlx import run, run_batch
 from totalsegmentator_mlx.models import Mode, model_labels
 
 
@@ -26,6 +26,36 @@ class WorkflowOptions(TypedDict, total=False):
     force_split: bool
     roi_subset: list[str]
     body_seg: bool
+
+
+@pytest.fixture
+def loaded_parts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Use the upstream reference predictor and record which checkpoints are loaded."""
+    loaded: list[int] = []
+
+    class ControlledPredictor:
+        """Produce deterministic task labels in place of the learned network."""
+
+        def __init__(self, task_id: int) -> None:
+            self.task_id = task_id
+
+        def predict_nifti(self, source: nib.Nifti1Image) -> nib.Nifti1Image:
+            values = np.asarray(source.dataobj, dtype=np.int64)
+            count = max(model_labels(self.task_id)) + 1
+            labels = ((values + self.task_id) % count).astype(np.uint8)
+            return nib.Nifti1Image(labels, source.affine)
+
+    def load_predictor(folder: Path, task_id: int) -> ControlledPredictor:
+        """Use the fixture's controlled network in place of its empty checkpoint."""
+        loaded.append(task_id)
+        return ControlledPredictor(task_id)
+
+    def warm_up(predictor: ControlledPredictor, task_id: int) -> None:
+        """The controlled predictor has no Metal pipelines to initialize."""
+
+    monkeypatch.setattr("totalsegmentator_mlx.engine._load_predictor", load_predictor)
+    monkeypatch.setattr("totalsegmentator_mlx.engine._warm_up", warm_up)
+    return loaded
 
 
 @pytest.mark.parametrize(
@@ -47,34 +77,13 @@ class WorkflowOptions(TypedDict, total=False):
 def test_outer_workflow_matches_independent_reference(
     tmp_path: Path,
     model_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    loaded_parts: list[int],
     source: str,
     reference: str,
     options: WorkflowOptions,
 ) -> None:
     """Compare source-grid labels and metadata with upstream workflow fixtures."""
 
-    class ControlledPredictor:
-        """Produce deterministic task labels in place of the learned network."""
-
-        def __init__(self, task_id: int) -> None:
-            self.task_id = task_id
-
-        def predict_nifti(self, source: nib.Nifti1Image) -> nib.Nifti1Image:
-            values = np.asarray(source.dataobj, dtype=np.int64)
-            count = max(model_labels(self.task_id)) + 1
-            labels = ((values + self.task_id) % count).astype(np.uint8)
-            return nib.Nifti1Image(labels, source.affine)
-
-    def load_predictor(folder: Path, task_id: int) -> ControlledPredictor:
-        """Use the fixture's controlled network in place of its empty checkpoint."""
-        return ControlledPredictor(task_id)
-
-    def warm_up(predictor: ControlledPredictor, task_id: int) -> None:
-        """The controlled predictor has no Metal pipelines to initialize."""
-
-    monkeypatch.setattr("totalsegmentator_mlx.engine._load_predictor", load_predictor)
-    monkeypatch.setattr("totalsegmentator_mlx.engine._warm_up", warm_up)
     default = Path(__file__).resolve().parents[1] / "work" / "real-reference"
     directory = os.environ.get("MEDMLX_TEST_REFERENCES", str(default))
     fixtures = Path(directory)
@@ -90,3 +99,25 @@ def test_outer_workflow_matches_independent_reference(
     np.testing.assert_array_equal(actual.affine, expected.affine)
     assert actual.header.binaryblock == expected.header.binaryblock
     assert actual.header.extensions == expected.header.extensions
+
+
+def test_model_major_cohort_matches_reference_grids(
+    tmp_path: Path, model_root: Path, loaded_parts: list[int],
+) -> None:
+    """Two CT orientations share five loads and retain their individual label tables."""
+    default = Path(__file__).resolve().parents[1] / "work" / "real-reference"
+    fixtures = Path(os.environ.get("MEDMLX_TEST_REFERENCES", str(default)))
+    names = ("anisotropic", "permuted")
+    results = run_batch(
+        image_paths=[fixtures / f"{name}_ct.nii.gz" for name in names],
+        output_dirs=[tmp_path / name for name in names], weights_path=model_root,
+        workspace_dir=tmp_path,
+    )
+    assert loaded_parts == [291, 292, 293, 294, 295]
+    for name, result in zip(names, results, strict=True):
+        actual = load_nifti(Path(result["outputs"]["mask"]))
+        expected = load_nifti(fixtures / f"{name}_reference.nii.gz")
+        np.testing.assert_array_equal(actual.dataobj, expected.dataobj)
+        np.testing.assert_array_equal(actual.affine, expected.affine)
+        assert actual.header.binaryblock == expected.header.binaryblock
+        assert actual.header.extensions == expected.header.extensions

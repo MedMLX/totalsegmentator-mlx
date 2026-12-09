@@ -110,6 +110,16 @@ with load_model() as model:
 `model.run` takes the same arguments as `run` except `weights_path`. Standard
 mode with crops keeps up to eight networks loaded.
 
+For label-only cohorts, `run_batch` keeps one network resident while it processes all
+CTs. It stages the CTs and merged labels in temporary files (about 5 bytes per
+model-grid voxel). Pass `workspace_dir` to choose the disk.
+
+```python
+from totalsegmentator_mlx import run_batch
+
+results = run_batch(image_paths=["ct1.nii.gz", "ct2.nii.gz"], output_dirs=["ct1", "ct2"])
+```
+
 ### Command line
 
 ```bash

@@ -347,11 +347,18 @@ def run_request(
             labels = np.zeros(source.shape, dtype=np.uint8)
             labels[box] = np.asanyarray(part.dataobj)
             result = source_labels(labels, source)
-    if request.filter_labels:
+    return finish_labels(result, request.selected, request.filter_labels), prediction
+
+
+def finish_labels(
+    result: nib.Nifti1Image, selected: dict[int, str], filter_labels: bool,
+) -> nib.Nifti1Image:
+    """Apply the requested class filter and attach its global label table."""
+    if filter_labels:
         values = np.asanyarray(result.dataobj)
         lookup = np.zeros(256, dtype=np.uint8)
-        selected = np.fromiter(request.selected, dtype=np.uint8, count=len(request.selected))
-        lookup[selected] = selected
+        indices = np.fromiter(selected, dtype=np.uint8, count=len(selected))
+        lookup[indices] = indices
         result = nib.Nifti1Image(lookup[values], result.affine, result.header)
-    add_label_table(result, request.selected)
-    return result, prediction
+    add_label_table(result, selected)
+    return result

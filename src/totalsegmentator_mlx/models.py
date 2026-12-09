@@ -36,6 +36,12 @@ TASK_SPACING: dict[int, float] = {
 }
 
 
+def check_precision(precision: str) -> None:
+    """Reject unsupported inference precision values before downloading weights."""
+    if precision not in PRECISIONS:
+        raise InvalidInputError(f"precision must be one of {', '.join(PRECISIONS)}")
+
+
 def model_labels(task_id: int) -> dict[int, str]:
     """Return a model's local label map; only the five parts need global remapping."""
     if task_id in PART_LABELS:

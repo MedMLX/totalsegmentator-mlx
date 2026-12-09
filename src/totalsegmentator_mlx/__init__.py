@@ -9,13 +9,15 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from totalsegmentator_mlx.batch import run_batch
     from totalsegmentator_mlx.medmlx import load_model, run
 
-__all__ = ["load_model", "run"]
+__all__ = ["load_model", "run", "run_batch"]
 
 
 def __getattr__(name: str) -> object:
     """Load the public operation lazily on first access."""
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(import_module(f"{__name__}.medmlx"), name)
+    module = "batch" if name == "run_batch" else "medmlx"
+    return getattr(import_module(f"{__name__}.{module}"), name)

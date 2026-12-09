@@ -11,16 +11,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 import numpy as np
-from medmlx_core.errors import InvalidInputError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
 from medmlx_core.weights import model_folder, weights_revision
 
 from totalsegmentator_mlx.labels import LABELS
-from totalsegmentator_mlx.models import PRECISION, PRECISIONS, SOURCE_PROFILE, Mode, Precision
+from totalsegmentator_mlx.models import PRECISION, SOURCE_PROFILE, Mode, Precision, check_precision
 
 if TYPE_CHECKING:
+    import nibabel as nib
     from nnunet_mlx import NiftiPrediction
 
     from totalsegmentator_mlx.engine import Networks
@@ -130,7 +130,7 @@ def run(
     """
     from totalsegmentator_mlx.engine import Networks
 
-    _check_precision(precision)
+    check_precision(precision)
     request, targets = _case(
         image_path, output_dir, classes=classes, mode=mode, model_part=model_part,
         roi_subset=roi_subset, robust_crop=robust_crop, body_seg=body_seg,
@@ -163,7 +163,7 @@ class TotalSegmentatorModel:
         """Resolve (downloading if omitted) the weights folder; networks load lazily."""
         from totalsegmentator_mlx.engine import Networks
 
-        _check_precision(precision)
+        check_precision(precision)
         self._precision: Precision = precision
         self._folder = model_folder("totalsegmentator", weights_path)
         self._revision = weights_revision(self._folder)
@@ -229,12 +229,6 @@ def load_model(
     return TotalSegmentatorModel(weights_path=weights_path, precision=precision)
 
 
-def _check_precision(precision: str) -> None:
-    """Reject unsupported inference precision values before downloading weights."""
-    if precision not in PRECISIONS:
-        raise InvalidInputError(f"precision must be one of {', '.join(PRECISIONS)}")
-
-
 def _case(
     image_path: PathLike,
     output_dir: PathLike,
@@ -272,11 +266,22 @@ def _segment(
     precision: Precision = PRECISION,
 ) -> RunResult:
     """Admit the models, segment, then publish this run's files together."""
-    from totalsegmentator_mlx.imageio import save_nifti
     from totalsegmentator_mlx.pipeline import check_models, run_request
 
     check_models(request, folder, list(targets.values()))
     labels, prediction = run_request(request, folder, networks)
+    return publish_result(
+        labels, prediction, targets, request.selected, request.mode, revision, precision,
+    )
+
+
+def publish_result(
+    labels: nib.Nifti1Image, prediction: NiftiPrediction | None, targets: dict[str, Path],
+    selected: dict[int, str], mode: Mode, revision: str | None, precision: Precision,
+) -> RunResult:
+    """Publish the completed case and describe its model and label map."""
+    from totalsegmentator_mlx.imageio import save_nifti
+
     writes: dict[Path, Callable[[Path], None]] = {
         targets["mask"]: lambda path: save_nifti(labels, path)
     }
@@ -292,7 +297,7 @@ def _segment(
             kind="label_map",
             coordinate_space="image_physical",
             grid_of="image_path",
-            labels=[{"value": number, "name": name} for number, name in request.selected.items()],
+            labels=[{"value": number, "name": name} for number, name in selected.items()],
         )
     }
     if prediction is not None:
@@ -304,7 +309,7 @@ def _segment(
         "details": {
             "weights_revision": revision,
             "backend": "metal",
-            "mode": request.mode,
+            "mode": mode,
             "source_profile": SOURCE_PROFILE,
             "precision": precision,
             "folds": [0],

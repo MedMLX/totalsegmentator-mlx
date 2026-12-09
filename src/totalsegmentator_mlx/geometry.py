@@ -8,6 +8,7 @@ the closest RAS+ axes, ``resample_ct`` moves to an isotropic model grid (mm) and
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from importlib import import_module
 from typing import Protocol, cast
 
@@ -130,14 +131,25 @@ def join_slabs(slabs: Sequence[Labels], shape: tuple[int, ...]) -> Labels:
     """
     if len(slabs) == 1:
         return slabs[0]
-    if len(slabs) != 3:
-        raise ModelExecutionError("Expected one volume or three prediction slabs")
-    third, margin = shape[2] // 3, 20
     joined = np.empty(shape, dtype=np.uint8)
-    joined[:, :, :third] = slabs[0][:, :, :-margin]
-    joined[:, :, third : 2 * third] = slabs[1][:, :, margin - 1 : -margin]
-    joined[:, :, 2 * third :] = slabs[2][:, :, margin - 1 :]
+    ownership = slab_ownership(shape[2], len(slabs))
+    for slab, (source, destination) in zip(slabs, ownership, strict=True):
+        joined[:, :, destination] = slab[:, :, source]
     return joined
+
+
+def slab_ownership(depth: int, count: int) -> tuple[tuple[slice, slice], ...]:
+    """Map the interior of each prediction slab to the global z slices it owns."""
+    if count == 1:
+        return ((slice(None), slice(None)),)
+    if count != 3:
+        raise ModelExecutionError("Expected one volume or three prediction slabs")
+    third = depth // 3
+    return (
+        (slice(None, -20), slice(None, third)),
+        (slice(19, -20), slice(third, 2 * third)),
+        (slice(19, None), slice(2 * third, None)),
+    )
 
 
 def restore_labels(
@@ -152,32 +164,61 @@ def restore_labels(
     and reorients them in NIfTI storage order on the source grid. Raises
     ``ModelExecutionError`` if the restored shape or affine differs from the source.
     """
-    factors = np.asarray(canonical.shape) / np.asarray(labels.shape)
-    orientations = import_module("nibabel.orientations")
-    orientation = cast(Callable[[object], NDArray[np.float64]], orientations.io_orientation)
-    ras = cast(Callable[[str], NDArray[np.float64]], orientations.axcodes2ornt)
-    transform = cast(
-        Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
-        orientations.ornt_transform,
-    )(ras("RAS"), orientation(source.affine))
-    restored = nearest_labels(labels, factors, transform)
-    inverse = cast(
-        Callable[[NDArray[np.float64], tuple[int, ...]], NDArray[np.float64]],
-        orientations.inv_ornt_aff,
-    )
-    affine = spatial_affine(canonical) @ inverse(transform, canonical.shape)
-    if restored.shape != source.shape or not np.allclose(
-        affine, spatial_affine(source), rtol=0, atol=1e-5
-    ):
-        raise ModelExecutionError("Restored segmentation geometry differs from its CT input")
-    return source_labels(restored, source)
+    return RestorationGrid.from_images(canonical, source).restore(labels)
+
+
+@dataclass(frozen=True)
+class RestorationGrid:
+    """Original NIfTI geometry needed to restore labels after releasing the source CT."""
+
+    canonical_shape: tuple[int, ...]
+    canonical_affine: NDArray[np.float64]
+    source_shape: tuple[int, ...]
+    source_affine: NDArray[np.float64]
+    header: nib.Nifti1Header
+
+    @classmethod
+    def from_images(cls, canonical: nib.Nifti1Image, source: nib.Nifti1Image) -> RestorationGrid:
+        """Retain the affine, dimensions and header independently of voxel storage."""
+        return cls(
+            canonical.shape, spatial_affine(canonical), source.shape,
+            spatial_affine(source), source.header.copy(),
+        )
+
+    def restore(self, labels: Labels) -> nib.Nifti1Image:
+        """Scale model-grid labels and reverse the canonical orientation."""
+        factors = np.asarray(self.canonical_shape) / np.asarray(labels.shape)
+        orientations = import_module("nibabel.orientations")
+        orientation = cast(Callable[[object], NDArray[np.float64]], orientations.io_orientation)
+        ras = cast(Callable[[str], NDArray[np.float64]], orientations.axcodes2ornt)
+        transform = cast(
+            Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
+            orientations.ornt_transform,
+        )(ras("RAS"), orientation(self.source_affine))
+        restored = nearest_labels(labels, factors, transform)
+        inverse = cast(
+            Callable[[NDArray[np.float64], tuple[int, ...]], NDArray[np.float64]],
+            orientations.inv_ornt_aff,
+        )
+        affine = self.canonical_affine @ inverse(transform, self.canonical_shape)
+        if restored.shape != self.source_shape or not np.allclose(
+            affine, self.source_affine, rtol=0, atol=1e-5
+        ):
+            raise ModelExecutionError("Restored segmentation geometry differs from its CT input")
+        return _label_image(restored, self.source_affine, self.header)
 
 
 def source_labels(labels: Labels, source: nib.Nifti1Image) -> nib.Nifti1Image:
     """Wrap uint8 labels with the source affine and a copy of its header."""
-    header = source.header.copy()
+    return _label_image(labels, spatial_affine(source), source.header)
+
+
+def _label_image(
+    labels: Labels, affine: NDArray[np.float64], source_header: nib.Nifti1Header,
+) -> nib.Nifti1Image:
+    header = source_header.copy()
     cast(DtypeSetter, header).set_data_dtype(np.uint8)
-    return nib.Nifti1Image(labels, source.affine, header)
+    return nib.Nifti1Image(labels, affine, header)
 
 
 def crop_ct(
