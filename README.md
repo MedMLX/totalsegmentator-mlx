@@ -1,16 +1,18 @@
 <div align="center">
 
-# totalsegmentator-mlx
+# TotalSegmentator
 
 Segment 117 CT structures with TotalSegmentator v2 in native MLX. Includes standard, fast and coarse modes.
 
-[![PyPI](https://img.shields.io/pypi/v/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
-[![Python](https://img.shields.io/pypi/pyversions/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
+[![PyPI](https://img.shields.io/pypi/v/totalsegmentator-mlx?color=555555)](https://pypi.org/project/totalsegmentator-mlx/)
+[![Python](https://img.shields.io/pypi/pyversions/totalsegmentator-mlx?color=555555)](https://pypi.org/project/totalsegmentator-mlx/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/totalsegmentator-mlx.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.4.2/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-555555)](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.4.2/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
-[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/totalsegmentator-mlx)
+[![Hugging Face](https://img.shields.io/badge/Hugging_Face-weights-555555)](https://huggingface.co/MedMLX/totalsegmentator-mlx)
 [![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+
+[Model guide](https://medmlx.org/models/totalsegmentator-mlx/) · [Weights](https://huggingface.co/MedMLX/totalsegmentator-mlx) · [Original model](https://github.com/wasserth/TotalSegmentator)
 
 <img src="https://raw.githubusercontent.com/MedMLX/totalsegmentator-mlx/main/docs/example.png" alt="TotalSegmentator standard-mode (1.5 mm) 3D surfaces and axial CT segmentation" width="100%">
 
