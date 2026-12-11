@@ -172,21 +172,28 @@ def test_cubic_zoom_matches_scipy_bit_for_bit(
     np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
 
 
-def test_cubic_zoom_multi_slab_exercises_interior_halo_offsets() -> None:
-    """Force >40-plane interior slabs so left/right halo margins and x_shift are covered."""
-    shape = (96, 8, 7)
-    factors = np.array([0.85, 1.1, 0.9], dtype=np.float64)
-    values = np.random.default_rng(11).normal(-200.0, 300.0, shape).astype(np.float64)
+@pytest.mark.parametrize("mapped", [False, True])
+def test_cubic_zoom_preserves_ct_truncation_at_integer_boundary(
+    mapped: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rounding a long, nearly constant stretch before truncation can shift a CT value by one."""
+    values = np.random.default_rng(0).integers(-1000, 1500, (149, 16, 8)).astype(np.float64)
+    values[15:120] = 0
+    values[:, 5] = 2
+    values *= 1.0 - 3 * np.finfo(np.float64).eps
+    factors = np.array([1.0, 1.0, 1.5], dtype=np.float64)
     expected = scipy_zoom(values, factors, order=3, mode="nearest")
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 0)
-        patch.setattr(resampling, "_CUBIC_SLAB_BYTES", 1)
-        actual = cubic_zoom(values, factors)
+    if mapped:
+        monkeypatch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 0)
+    monkeypatch.setattr(resampling, "_CUBIC_STRIP_BYTES", 1)
+    monkeypatch.setattr(resampling, "_CUBIC_SLAB_BYTES", 1)
+    actual = cubic_zoom(values, factors)
+    np.testing.assert_array_equal(actual.astype(np.int32), expected.astype(np.int32))
     np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
 
 
 def test_cubic_zoom_multi_slab_exact_integer_scale_boundary() -> None:
-    """Slab upper-bound calculation keeps padding shift aligned at nx=243, nt=95."""
+    """Compute global padded coordinates before subtracting the discarded planes."""
     values = np.random.default_rng(0).normal(size=(243, 8, 8)).astype(np.float64)
     factors = np.array([95.0 / 243.0, 1.0, 1.0], dtype=np.float64)
     expected = scipy_zoom(values, factors, order=3, mode="nearest")

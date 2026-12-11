@@ -20,10 +20,10 @@ through the join, with physical geometry assigned to the restored volume.
 ## Resampling and restoration
 
 `cubic_zoom` matches SciPy's 3D nearest-boundary cubic zoom (`order=3`,
-`mode="nearest"`, 12-voxel edge pre-padding) on bounded X slabs for large
-volumes (`halo = 40` along axis 0 before trimming to `[req_lo, req_hi)` and
-shifting coordinates by `x_shift`). Every 4-tap stencil index stays inside
-the retained slab buffer and addresses the exact global padded plane.
+`mode="nearest"`, 12-voxel edge pre-padding). Filtering each complete X line
+preserves the recursive boundary conditions. The four-tap stencils use
+planes −1 through `nx + 1`. Large coefficient grids use temporary mapped
+storage. Output slabs sample the same global padded coordinates.
 
 For a model axis of size `m` restored to `n > 1` voxels, the nearest index
 for output voxel `i` is `floor(i * (m - 1) / (n - 1) + 0.5)` in exact
