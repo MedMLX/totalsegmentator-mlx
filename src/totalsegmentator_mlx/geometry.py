@@ -83,10 +83,9 @@ def resample_ct(image: nib.Nifti1Image, target: float) -> nib.Nifti1Image:
     if np.array_equal(spacing, [target] * 3):
         values = np.asanyarray(image.dataobj).astype(np.int32)
     else:
-        # The spline needs float64 only during resampling. Release it before inference.
-        values = cubic_zoom(
-            np.asarray(image.get_fdata(caching="unchanged"), dtype=np.float64), factors
-        ).astype(np.int32)
+        # cubic_zoom widens each padded slab to float64 itself; a whole-volume
+        # float64 copy here would add 8 bytes per voxel and change no value.
+        values = cubic_zoom(np.asanyarray(image.dataobj), factors, truncate=True)
     affine = np.array(image.affine, copy=True)
     affine[:3, :3] /= factors
     return nib.Nifti1Image(values, affine)

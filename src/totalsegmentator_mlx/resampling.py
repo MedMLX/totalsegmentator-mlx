@@ -5,7 +5,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from importlib import import_module
-from typing import Literal, Protocol, cast
+from typing import Literal, Protocol, cast, overload
 
 import numpy as np
 from medmlx_core.metal_resample import nearest_labels as gather_labels
@@ -52,16 +52,34 @@ class CoordinateSampler(Protocol):
         ...
 
 
-def cubic_zoom(values: NDArray[np.float64], factors: NDArray[np.float64]) -> NDArray[np.float64]:
+@overload
+def cubic_zoom(
+    values: NDArray[np.integer | np.floating], factors: NDArray[np.float64], *,
+    truncate: Literal[False] = False,
+) -> NDArray[np.float64]: ...
+
+
+@overload
+def cubic_zoom(
+    values: NDArray[np.integer | np.floating], factors: NDArray[np.float64], *,
+    truncate: Literal[True],
+) -> NDArray[np.int32]: ...
+
+
+def cubic_zoom(
+    values: NDArray[np.integer | np.floating], factors: NDArray[np.float64], *,
+    truncate: bool = False,
+) -> NDArray[np.float64] | NDArray[np.int32]:
     """Match nearest-boundary SciPy cubic zoom on an (x, y, z) grid.
 
     Filter complete lines in SciPy's axis order. A finite halo can change
     the last bits of the recursive filter and hence the int32 CT truncation.
     Replicate the edges of each axis just before its filter. Replication
     commutes with filtering independent lines along the preceding axes.
+    With ``truncate``, cast completed float64 samples to int32 one slab at a time.
     """
     shape = tuple(round(size * factor) for size, factor in zip(values.shape, factors, strict=True))
-    output = np.empty(shape, dtype=np.float64)
+    output = np.empty(shape, dtype=np.int32) if truncate else np.empty(shape, dtype=np.float64)
     if np.all(factors == 1):
         output[...] = values
         return output
@@ -79,15 +97,15 @@ def cubic_zoom(values: NDArray[np.float64], factors: NDArray[np.float64]) -> NDA
     sample = cast(CoordinateSampler, scipy.map_coordinates)
     padding = 12  # SciPy's nearest-boundary prefilter extension.
     nx, ny, nz = values.shape
-    # Only the four-tap stencil from -1 through nx + 1 is needed after filtering X.
-    grid = (nx + 3, ny + 2 * padding, nz + 2 * padding)
+    # Retain only the four-tap stencil from -1 through size + 1 on each axis.
+    grid = (nx + 3, ny + 3, nz + 3)
     size = math.prod(grid) * 8
     strip_rows = max(1, _CUBIC_STRIP_BYTES // ((nx + 2 * padding) * nz * 8))
     chunk = min(8, max(1, _CUBIC_SLAB_BYTES // (_CUBIC_WORKERS * 24 * shape[1] * shape[2])))
-    # Subtract the discarded X planes only after computing the global padded coordinates.
+    # Subtract the discarded planes only after computing the global padded coordinates.
     x = (np.arange(shape[0], dtype=np.float64) * scale[0] + padding) - (padding - 1)
-    y = np.arange(shape[1], dtype=np.float64) * scale[1] + padding
-    z = np.arange(shape[2], dtype=np.float64) * scale[2] + padding
+    y = (np.arange(shape[1], dtype=np.float64) * scale[1] + padding) - (padding - 1)
+    z = (np.arange(shape[2], dtype=np.float64) * scale[2] + padding) - (padding - 1)
 
     storage = VolumeWorkspace() if size > _CUBIC_FULL_LIMIT_BYTES else nullcontext()
     with storage as workspace, ThreadPoolExecutor(max_workers=_CUBIC_WORKERS) as pool:
@@ -104,20 +122,20 @@ def cubic_zoom(values: NDArray[np.float64], factors: NDArray[np.float64]) -> NDA
             strip[:padding] = strip[padding : padding + 1]
             strip[-padding:] = strip[-padding - 1 : -padding]
             filter_line(strip, 3, axis=0, output=strip, mode="nearest")
-            coefficients[:, padding + lower : padding + upper, padding:-padding] = strip[
+            coefficients[:, lower:upper, :nz] = strip[
                 padding - 1 : padding + nx + 2
             ]
 
         def filter_plane(index: int) -> None:
             """Finish both remaining axes while this plane is still local to one worker."""
             plane = coefficients[index]
-            interior = plane[:, padding:-padding]
-            interior[:padding] = interior[padding : padding + 1]
-            interior[-padding:] = interior[-padding - 1 : -padding]
-            filter_line(interior, 3, axis=0, output=interior, mode="nearest")
-            plane[:, :padding] = plane[:, padding : padding + 1]
-            plane[:, -padding:] = plane[:, -padding - 1 : -padding]
-            filter_line(plane, 3, axis=1, output=plane, mode="nearest")
+            # Keep the replicated margins private to the worker filtering this plane.
+            keep = slice(padding - 1, -padding + 2)
+            lines_y = np.pad(plane[:ny, :nz], ((padding, padding), (0, 0)), mode="edge")
+            filter_line(lines_y, 3, axis=0, output=lines_y, mode="nearest")
+            lines_z = np.pad(lines_y[keep], ((0, 0), (padding, padding)), mode="edge")
+            filter_line(lines_z, 3, axis=1, output=lines_z, mode="nearest")
+            plane[:] = lines_z[:, keep]
 
         def sample_slab(lower: int) -> None:
             """Sample disjoint output planes from the shared coefficient grid."""
@@ -126,10 +144,17 @@ def cubic_zoom(values: NDArray[np.float64], factors: NDArray[np.float64]) -> NDA
             coordinates[0] = x[lower:upper, None, None]
             coordinates[1] = y[None, :, None]
             coordinates[2] = z[None, None, :]
+            # SciPy rounds integer outputs. Truncate only after sampling in float64.
+            samples = (
+                np.empty(coordinates.shape[1:], dtype=np.float64)
+                if truncate else cast(NDArray[np.float64], output[lower:upper])
+            )
             sample(
-                coefficients, coordinates, output=output[lower:upper],
+                coefficients, coordinates, output=samples,
                 order=3, mode="nearest", prefilter=False,
             )
+            if truncate:
+                output[lower:upper] = samples
 
         list(pool.map(filter_x, range(0, ny, strip_rows)))
         list(pool.map(filter_plane, range(grid[0])))

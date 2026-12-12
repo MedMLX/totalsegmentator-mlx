@@ -168,8 +168,10 @@ def test_cubic_zoom_matches_scipy_bit_for_bit(
             patch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 0)
             patch.setattr(resampling, "_CUBIC_SLAB_BYTES", 1)
         actual = cubic_zoom(values, zoom_factors)
+        staged = cubic_zoom(values, zoom_factors, truncate=True)
     assert actual.dtype == np.float64
     np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
+    np.testing.assert_array_equal(staged, expected.astype(np.int32), strict=True)
 
 
 @pytest.mark.parametrize("mapped", [False, True])
