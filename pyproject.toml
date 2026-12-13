@@ -36,7 +36,7 @@ authors = [
   { name = "Alfredo Sandoval Jr." },
 ]
 dependencies = [
-  "medmlx-core[nifti]>=0.3.5,<0.4",
+  "medmlx-core[nifti]>=0.3.7,<0.4",
   "mlx==0.32.5; platform_system == 'Darwin' and platform_machine == 'arm64'",
   "nnunet-mlx>=0.11.0,<0.12",
   "nibabel>=5.3,<6",
@@ -68,6 +68,9 @@ packages = ["src/totalsegmentator_mlx"]
 constraint-dependencies = ["setuptools>=84.1.0", "filelock>=4.3.0"]
 environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
 required-environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
+
+[tool.uv.sources]
+medmlx-core = { git = "https://github.com/MedMLX/medmlx.git", rev = "b74877ed8c49b0afba1fb8ff9886a1dd0138b2e3", subdirectory = "packages/core" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

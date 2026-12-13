@@ -12,6 +12,7 @@ import nibabel as nib
 import numpy as np
 import pytest
 from medmlx_core.outputs import validate_outputs
+from medmlx_core.testing import MaskFixture, assert_provider_outputs
 from nibabel.filebasedimages import FileBasedImage
 from nifti_io import load_nifti
 from nnunet_mlx.model.network import PlainConvUNet
@@ -167,7 +168,9 @@ def test_runner_body_crop_executes_five_parts_without_mirroring_on_metal(
     result = run(
         weights_path=str(root), image_path=str(image), output_dir=str(tmp_path), body_seg=True
     )
-    paths, artifacts = validate_outputs(result)
+    paths, artifacts = assert_provider_outputs(result, roles={"mask"}, masks={
+        "mask": MaskFixture(image, LABELS, "image_path"),
+    })
     assert artifacts["mask"]["kind"] == "label_map"
     assert artifacts["mask"].get("grid_of") == "image_path"
     assert artifacts["mask"].get("labels") == [

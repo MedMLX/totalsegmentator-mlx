@@ -1,5 +1,13 @@
 # Technical notes
 
+## Example images
+
+The README shows two views of one [autoPET-III-Lite](https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite)
+scan ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)).
+The [v0.4.2 example](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.4.2/docs/example.png)
+pairs the autoPET surfaces with an axial slice from [AMOS22](https://zenodo.org/records/7262581)
+by Yuanfeng Ji and colleagues ([CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)).
+
 ## M1 Max latency and memory
 
 Six paired perfkit rounds compared the public `run()` with 0.3.0

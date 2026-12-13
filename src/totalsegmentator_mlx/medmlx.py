@@ -14,6 +14,7 @@ import numpy as np
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
+from medmlx_core.timing import measure_stage
 from medmlx_core.weights import model_folder, weights_revision
 
 from totalsegmentator_mlx.labels import LABELS
@@ -36,6 +37,10 @@ MODEL = {
     "peak_memory_gb": 5.0,
     "summary": "CT segmentation (standard, fast or coarse; optional ROI/body crop) on Metal.",
     "labels": {str(number): name for number, name in LABELS.items()},
+    "example_arguments": {
+        "image_path": "ct.nii.gz",
+        "output_dir": "totalsegmentator_out",
+    },
 }
 
 # Every role is reserved on each run, so a run never leaves another run's files beside its own.
@@ -290,7 +295,8 @@ def publish_result(
         writes[targets["probability_properties"]] = lambda path: _save_properties(
             prediction, path
         )
-    publish(writes, remove=[path for path in targets.values() if path not in writes])
+    with measure_stage("writing"):
+        publish(writes, remove=[path for path in targets.values() if path not in writes])
     roles = [role for role, path in targets.items() if path in writes]
     artifacts: dict[str, Artifact] = {
         "mask": artifact(

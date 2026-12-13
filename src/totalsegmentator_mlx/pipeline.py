@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast
 import nibabel as nib
 import numpy as np
 from medmlx_core.errors import InvalidInputError
+from medmlx_core.timing import measure_stage
 from medmlx_core.volumes import StoredScalar, Volume, read_volume
 
 from totalsegmentator_mlx.geometry import (
@@ -122,6 +123,7 @@ def _segment_grid(
     first_task = task_ids[0]
     spacing = TASK_SPACING[first_task]
 
+    @measure_stage("preprocessing")
     def prepare() -> tuple[nib.Nifti1Image, tuple[nib.Nifti1Image, ...]]:
         """Resample and check the model grid before prediction."""
         prepared = resample_ct(canonical, spacing)
@@ -222,7 +224,8 @@ def check_request(
             raise InvalidInputError(f"{name} must be true or false")
     if not image_path.name.lower().endswith((".nii", ".nii.gz")):
         raise InvalidInputError(f"image_path must be a .nii or .nii.gz file: {image_path}")
-    image = read_volume(image_path, role="image_path", dtype=None)
+    with measure_stage("preprocessing"):
+        image = read_volume(image_path, role="image_path", dtype=None)
     roi_names = _names("roi_subset", roi_subset)
     roi = None if roi_names is None else select_labels(roi_names)
     if roi is not None and (classes is not None or model_part is not None or body_seg):

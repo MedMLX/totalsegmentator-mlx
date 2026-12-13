@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
 from threading import RLock
@@ -14,6 +15,7 @@ from typing import TYPE_CHECKING
 import nibabel as nib
 import numpy as np
 from medmlx_core.errors import ModelExecutionError
+from medmlx_core.timing import measure_stage
 
 from totalsegmentator_mlx.labels import BODY_MODEL
 from totalsegmentator_mlx.models import (
@@ -68,7 +70,7 @@ class Networks:
                 predictor: ModelFolderPredictor | None = None
                 try:
                     with ThreadPoolExecutor(max_workers=1) as worker:
-                        pending = worker.submit(prepare)
+                        pending = worker.submit(copy_context().run, prepare)
                         predictor = load_predictor(*key, precision=self._precision)
                         if warmup and not pending.done() and warm_key not in _warmed:
                             _warm_up(predictor, task_id)
@@ -94,7 +96,8 @@ class Networks:
             key = folder.resolve(), task_id
             predictor = self._network(key)
             try:
-                return operation(predictor)
+                with measure_stage("inference"):
+                    return operation(predictor)
             finally:
                 del predictor
                 self._release(key)
@@ -196,6 +199,7 @@ def _warm_up(predictor: ModelFolderPredictor, task_id: int) -> None:
     predictor.predict_nifti(nib.Nifti1Image(tile, np.diag([*spacing[::-1], 1.0])))
 
 
+@measure_stage("loading")
 def load_predictor(
     folder: Path, task_id: int, *, precision: Precision = PRECISION,
 ) -> ModelFolderPredictor:

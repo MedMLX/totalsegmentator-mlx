@@ -2,21 +2,21 @@
 
 # TotalSegmentator
 
-Segment 117 CT structures with TotalSegmentator v2 in native MLX. Includes standard, fast and coarse modes.
+Segment 117 structures in CT with TotalSegmentator v2 in native MLX.
 
-[![PyPI](https://img.shields.io/pypi/v/totalsegmentator-mlx?color=555555)](https://pypi.org/project/totalsegmentator-mlx/)
-[![Python](https://img.shields.io/pypi/pyversions/totalsegmentator-mlx?color=555555)](https://pypi.org/project/totalsegmentator-mlx/)
+[![PyPI](https://img.shields.io/pypi/v/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
+[![Python](https://img.shields.io/pypi/pyversions/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/totalsegmentator-mlx.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-555555)](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.4.2/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.4.2/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
-[![Hugging Face](https://img.shields.io/badge/Hugging_Face-weights-555555)](https://huggingface.co/MedMLX/totalsegmentator-mlx)
-[![MedMLX](https://img.shields.io/badge/MedMLX-runtime-A51C30)](https://github.com/MedMLX/medmlx)
+[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/totalsegmentator-mlx)
+[![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
+
+<a href="https://medmlx.org/models/totalsegmentator-mlx/"><img src="https://raw.githubusercontent.com/MedMLX/totalsegmentator-mlx/main/docs/example.png" alt="TotalSegmentator v2 on one CT scan, with 3D surfaces on the left and an axial slice with organ labels on the right" width="100%"></a>
+
+<sub>Standard mode (1.5 mm) · One <a href="https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite">autoPET-III-Lite</a> scan · <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> · Surfaces smoothed for display</sub>
 
 [Model guide](https://medmlx.org/models/totalsegmentator-mlx/) · [Weights](https://huggingface.co/MedMLX/totalsegmentator-mlx) · [Original model](https://github.com/wasserth/TotalSegmentator)
-
-<img src="https://raw.githubusercontent.com/MedMLX/totalsegmentator-mlx/main/docs/example.png" alt="TotalSegmentator standard-mode (1.5 mm) 3D surfaces and axial CT segmentation" width="100%">
-
-<sub>Standard mode (1.5 mm): 3D surfaces from <a href="https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite">autoPET-III</a> and axial CT from <a href="https://zenodo.org/records/7262581">AMOS22</a>. Surfaces and contours are smoothed for display.</sub>
 
 </div>
 
@@ -65,6 +65,7 @@ downloads them ahead of time. For local weights, pass the downloaded bundle fold
 | `force_split` | Use upstream's three overlapping slabs even for smaller volumes |
 | `probabilities` | Also write `probabilities.npz` and `probabilities.pkl` for one uncropped model |
 | `overwrite` | `False` by default; existing outputs are replaced only when `True` |
+| `precision` | `source-fp32` (default, the pinned PyTorch CPU float32 operation order on Metal), `fast-fp32` or `fast-fp16` (Metal/NAX convolutions) |
 
 - **Cropping:** with `roi_subset`, standard mode runs only the parts that contain those
   structures. `roi_subset` cannot be combined with `classes`, `model_part` or `body_seg`, and
@@ -130,7 +131,7 @@ totalsegmentator-mlx predict --image-path ct.nii.gz --output-dir out
 
 `predict` takes each argument above as a flag with hyphens (`--image-path`, `--output-dir`,
 `--weights-path`, `--mode`, `--classes`, `--model-part`, `--roi-subset`, `--robust-crop`,
-`--body-seg`, `--force-split`, `--probabilities`, `--overwrite`; each switch also has a
+`--body-seg`, `--force-split`, `--probabilities`, `--overwrite`, `--precision`; each switch also has a
 `--no-` form) and prints the run result as JSON.
 `totalsegmentator-mlx labels` prints the label IDs.
 

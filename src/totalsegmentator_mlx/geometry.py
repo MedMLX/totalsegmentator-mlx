@@ -15,6 +15,7 @@ from typing import Protocol, cast
 import nibabel as nib
 import numpy as np
 from medmlx_core.errors import InvalidInputError, ModelExecutionError
+from medmlx_core.postprocess import binary_mask_slices
 from medmlx_core.volumes import NiftiHeader, StoredScalar, Volume
 from numpy.typing import NDArray
 
@@ -226,21 +227,23 @@ def crop_ct(
     """Crop CT to a nonempty source-grid mask's bounding box plus a margin, staged as int32.
 
     The margin converts to whole voxels per source axis by truncation, using
-    affine column norms as upstream's header-free copy does. Cropped float64
-    values truncate to int32 before reorientation and resampling, and the
+    affine column norms as upstream's header-free copy does. Cropped values
+    truncate to int32, as upstream's float64 copy does, before reorientation and
+    resampling, and the
     affine translation moves to the first retained voxel.
     """
     probe = nib.Nifti1Image(np.zeros((1, 1, 1), dtype=np.uint8), source.affine)
     zooms = np.asarray(probe.header.get_zooms())
     margin = (np.full(3, margin_mm) / zooms).astype(int)
-    occupied = [np.flatnonzero(mask.any(axis=other)) for other in ((1, 2), (0, 2), (0, 1))]
-    lower = [max(0, int(axis[0]) - pad) for axis, pad in zip(occupied, margin, strict=True)]
+    bounds = binary_mask_slices(mask)
+    if bounds is None:
+        raise IndexError("Cannot crop CT to an empty mask")
+    lower = [max(0, s.start - pad) for s, pad in zip(bounds, margin, strict=True)]
     upper = [
-        min(size, int(axis[-1]) + 1 + pad)
-        for axis, pad, size in zip(occupied, margin, mask.shape, strict=True)
+        min(size, s.stop + pad) for s, pad, size in zip(bounds, margin, mask.shape, strict=True)
     ]
     box = (slice(lower[0], upper[0]), slice(lower[1], upper[1]), slice(lower[2], upper[2]))
-    values = np.asarray(np.asanyarray(source.dataobj)[box], dtype=np.float64).astype(np.int32)
+    values = np.asanyarray(source.dataobj)[box].astype(np.int32)
     affine = np.array(source.affine, dtype=np.float64, copy=True)
     affine[:3, 3] = (affine @ np.array([*lower, 1], dtype=np.float64))[:3]
     return nib.Nifti1Image(values, affine), box
