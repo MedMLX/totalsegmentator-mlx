@@ -32,6 +32,7 @@ MODEL = {
     "label": "TotalSegmentator",
     "task": "segmentation",
     "run": "totalsegmentator_mlx.medmlx:run",
+    "input_requirements": [{"images": {"image_path": {"modality": "CT", "units": "HU"}}}],
     "cohort": "totalsegmentator_mlx.medmlx:load_model",
     # Measured MLX peak for standard mode on a 768x768x101 abdominal CT; larger inputs need more.
     "peak_memory_gb": 5.0,
