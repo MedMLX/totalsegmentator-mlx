@@ -126,16 +126,27 @@ def cubic_zoom(
                 padding - 1 : padding + nx + 2
             ]
 
+        # Amortize dispatch across adjacent planes without allocating a
+        # padded volume. Each worker reuses its Y buffer for the Z pass.
+        padded_y, padded_z = ny + 2 * padding, nz + 2 * padding
+        planes = max(1, _CUBIC_STRIP_BYTES // (padded_y * padded_z * 8))
+
         def filter_plane(index: int) -> None:
-            """Finish both remaining axes while this plane is still local to one worker."""
-            plane = coefficients[index]
-            # Keep the replicated margins private to the worker filtering this plane.
+            """Filter Y and Z in small groups of coefficient planes."""
+            plane = coefficients[index : index + planes]
             keep = slice(padding - 1, -padding + 2)
-            lines_y = np.pad(plane[:ny, :nz], ((padding, padding), (0, 0)), mode="edge")
-            filter_line(lines_y, 3, axis=0, output=lines_y, mode="nearest")
-            lines_z = np.pad(lines_y[keep], ((0, 0), (padding, padding)), mode="edge")
-            filter_line(lines_z, 3, axis=1, output=lines_z, mode="nearest")
-            plane[:] = lines_z[:, keep]
+            lines = np.empty((len(plane), padded_y, padded_z), dtype=np.float64)
+            lines_y = lines[:, :, padding:-padding]
+            lines_y[:, padding:-padding] = plane[:, :ny, :nz]
+            lines_y[:, :padding] = lines_y[:, padding : padding + 1]
+            lines_y[:, -padding:] = lines_y[:, -padding - 1 : -padding]
+            filter_line(lines_y, 3, axis=1, output=lines_y, mode="nearest")
+            # Replicate the filtered edge samples, preserving SciPy's axis order.
+            lines_z = lines[:, keep]
+            lines_z[:, :, :padding] = lines_z[:, :, padding : padding + 1]
+            lines_z[:, :, -padding:] = lines_z[:, :, -padding - 1 : -padding]
+            filter_line(lines_z, 3, axis=2, output=lines_z, mode="nearest")
+            plane[:] = lines_z[:, :, keep]
 
         def sample_slab(lower: int) -> None:
             """Sample disjoint output planes from the shared coefficient grid."""
@@ -157,7 +168,7 @@ def cubic_zoom(
                 output[lower:upper] = samples
 
         list(pool.map(filter_x, range(0, ny, strip_rows)))
-        list(pool.map(filter_plane, range(grid[0])))
+        list(pool.map(filter_plane, range(0, grid[0], planes)))
         list(pool.map(sample_slab, range(0, shape[0], chunk)))
     return output
 

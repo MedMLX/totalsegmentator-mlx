@@ -167,6 +167,8 @@ def test_cubic_zoom_matches_scipy_bit_for_bit(
         if force_slabs:
             patch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 0)
             patch.setattr(resampling, "_CUBIC_SLAB_BYTES", 1)
+            # Split the coefficient planes into pairs, including a partial last pair.
+            patch.setattr(resampling, "_CUBIC_STRIP_BYTES", 16 * (shape[1] + 24) * (shape[2] + 24))
         actual = cubic_zoom(values, zoom_factors)
         staged = cubic_zoom(values, zoom_factors, truncate=True)
     assert actual.dtype == np.float64
