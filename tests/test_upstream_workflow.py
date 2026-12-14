@@ -16,7 +16,7 @@ import pytest
 from nifti_io import load_nifti
 
 from totalsegmentator_mlx import run, run_batch
-from totalsegmentator_mlx.models import Mode, model_labels
+from totalsegmentator_mlx.models import Mode, Precision, model_labels
 
 
 class WorkflowOptions(TypedDict, total=False):
@@ -45,8 +45,11 @@ def loaded_parts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
             labels = ((values + self.task_id) % count).astype(np.uint8)
             return nib.Nifti1Image(labels, source.affine)
 
-    def load_predictor(folder: Path, task_id: int) -> ControlledPredictor:
+    def load_predictor(
+        folder: Path, task_id: int, *, precision: Precision = "source-fp32"
+    ) -> ControlledPredictor:
         """Use the fixture's controlled network in place of its empty checkpoint."""
+        del folder, precision
         loaded.append(task_id)
         return ControlledPredictor(task_id)
 

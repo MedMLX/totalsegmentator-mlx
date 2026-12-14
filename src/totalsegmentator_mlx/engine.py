@@ -211,11 +211,7 @@ def load_predictor(
             while loading.
     """
     identity = _model_identity(folder)
-    predictor = (
-        _load_predictor(folder, task_id)
-        if precision == PRECISION
-        else _load_predictor(folder, task_id, precision=precision)
-    )
+    predictor = _load_predictor(folder, task_id, precision=precision)
     if _model_identity(folder) != identity:
         raise ModelExecutionError("Model files changed while loading; retry with stable assets")
     return predictor

@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 from totalsegmentator_mlx import resampling, run
 from totalsegmentator_mlx.geometry import join_slabs, resample_ct, split_ct
 from totalsegmentator_mlx.imageio import save_nifti
+from totalsegmentator_mlx.models import Precision
 from totalsegmentator_mlx.resampling import cubic_zoom, nearest_labels
 
 
@@ -341,7 +342,10 @@ def test_forced_split_export_preserves_source_geometry(
         reference, np.asarray(shape) / reference.shape, order=0, mode="nearest"
     ).astype(np.uint8)
 
-    def load_predictor(_folder: Path, _task_id: int) -> _ControlledFastPredictor:
+    def load_predictor(
+        _folder: Path, _task_id: int, *, precision: Precision = "source-fp32"
+    ) -> _ControlledFastPredictor:
+        del precision
         return _ControlledFastPredictor()
 
     with pytest.MonkeyPatch.context() as patch:
