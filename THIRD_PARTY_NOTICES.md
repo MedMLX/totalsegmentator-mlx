@@ -24,9 +24,13 @@ notices. Model checkpoint terms are separate from these source-code licenses.
 Dependencies declared in [pyproject.toml](pyproject.toml) are installed separately
 and retain their respective licenses.
 
-## Example image
+## Example images
 
-`docs/example.png` shows CT and model-derived surfaces from
+`docs/autopet.png` shows CT and model-derived surfaces from
 [autoPET-III-Lite](https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite),
-licensed [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). It retains
-those terms; the repository's Apache-2.0 license does not relicense it.
+licensed [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+
+The [PyPI 0.4.2 description](https://pypi.org/project/totalsegmentator-mlx/0.4.2/)
+links to `docs/example.png`. Its surfaces use the same autoPET source. The axial
+slice comes from [AMOS22](https://zenodo.org/records/7262581) by Yuanfeng Ji
+and colleagues, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
