@@ -12,7 +12,7 @@ Segment 117 structures in CT with TotalSegmentator v2 in native MLX.
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/totalsegmentator-mlx)
 [![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
 
-<a href="https://medmlx.org/models/totalsegmentator-mlx/"><img src="https://raw.githubusercontent.com/MedMLX/totalsegmentator-mlx/main/docs/example.png" alt="TotalSegmentator v2 on one CT scan, with 3D surfaces on the left and an axial slice with organ labels on the right" width="100%"></a>
+<a href="https://medmlx.org/models/totalsegmentator-mlx/"><img src="https://raw.githubusercontent.com/MedMLX/totalsegmentator-mlx/main/docs/autopet.png" alt="TotalSegmentator v2 on one CT scan, with 3D surfaces on the left and an axial slice with organ labels on the right" width="100%"></a>
 
 <sub>Standard mode (1.5 mm) · One <a href="https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite">autoPET-III-Lite</a> scan · <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> · Surfaces smoothed for display</sub>
 

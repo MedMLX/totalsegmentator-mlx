@@ -64,7 +64,7 @@ def render(assets: Path, hub: Path | None) -> None:
         page.goto(layout.as_uri())
         page.evaluate("Promise.all(Array.from(document.images, image => image.decode()))")
         page.evaluate("document.fonts.ready")
-        page.locator("#github").screenshot(path=Path(__file__).with_name("example.png"))
+        page.locator("#github").screenshot(path=Path(__file__).with_name("autopet.png"))
         if hub:
             page.locator("#hub").screenshot(path=hub / "showcase.png")
             page.locator("header").screenshot(path=hub / "banner.png")
