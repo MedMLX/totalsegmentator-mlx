@@ -147,7 +147,7 @@ totalsegmentator-mlx predict --image-path ct.nii.gz --output-dir out
 Use the [MedMLX MCP server](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `totalsegmentator` from an MCP client. Weights download on first use.
 
 ```sh
-uv tool install --python 3.13 "medmlx[segment,mcp]"
+uv tool install --python 3.13 --with "medmlx-core>=0.3.6,<0.3.7" "medmlx[segment,mcp]"
 MEDMLX="$(uv tool dir --bin --color never)/medmlx"
 mkdir -p "$HOME/medmlx-work"
 claude mcp add --scope user medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-work"
