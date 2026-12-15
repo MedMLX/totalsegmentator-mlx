@@ -7,7 +7,7 @@ Segment 117 CT structures, 50 MRI structures, and 25 clinical subtasks with Tota
 [![PyPI](https://img.shields.io/pypi/v/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
 [![Downloads](https://raw.githubusercontent.com/MedMLX/.github/badges/totalsegmentator-mlx.svg)](https://github.com/MedMLX/.github/blob/badges/README.md)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.4.2/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue)](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.5.0/LICENSE)
 [![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-MLX-black?logo=apple)](https://github.com/ml-explore/mlx)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97_Hugging_Face-weights-yellow)](https://huggingface.co/MedMLX/totalsegmentator-mlx)
 [![MedMLX](https://img.shields.io/badge/MedMLX-A51C30)](https://github.com/MedMLX/medmlx)
@@ -59,10 +59,8 @@ Segment 117 CT structures, 50 MRI structures, and 25 clinical subtasks with Tota
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
-uv pip install "totalsegmentator-mlx>=0.4.2"
+uv pip install "totalsegmentator-mlx>=0.5.0"
 ```
-
-The MRI and CT subtasks, `run_batch`, `precision` and `--precision` require the [development version](https://github.com/MedMLX/totalsegmentator-mlx/tree/dev).
 
 ## Run
 
@@ -232,4 +230,4 @@ For Codex, use `codex mcp add medmlx -- "$MEDMLX" serve --root "$HOME/medmlx-wor
 
 ## License
 
-[Apache-2.0](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.4.2/LICENSE). See [third-party notices](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.4.2/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
+[Apache-2.0](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.5.0/LICENSE). See [third-party notices](https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.5.0/THIRD_PARTY_NOTICES.md). Model weights retain their publisher terms.
