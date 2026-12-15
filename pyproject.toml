@@ -61,6 +61,16 @@ totalsegmentator-mlx = "totalsegmentator_mlx.cli:main"
 
 [project.entry-points."medmlx.models"]
 totalsegmentator = "totalsegmentator_mlx.medmlx:MODEL"
+totalsegmentator-mr = "totalsegmentator_mlx.tasks.mr:MODEL"
+totalsegmentator-liver-segments = "totalsegmentator_mlx.tasks.liver_segments:MODEL"
+totalsegmentator-liver-segments-mr = "totalsegmentator_mlx.tasks.liver_segments_mr:MODEL"
+totalsegmentator-liver-lesions = "totalsegmentator_mlx.tasks.liver_lesions:MODEL"
+totalsegmentator-liver-lesions-mr = "totalsegmentator_mlx.tasks.liver_lesions_mr:MODEL"
+totalsegmentator-cerebral-bleed = "totalsegmentator_mlx.tasks.cerebral_bleed:MODEL"
+totalsegmentator-pleural-effusion = "totalsegmentator_mlx.tasks.pleural_effusion:MODEL"
+totalsegmentator-vertebrae-mr = "totalsegmentator_mlx.tasks.vertebrae_mr:MODEL"
+totalsegmentator-kidney-cysts = "totalsegmentator_mlx.tasks.kidney_cysts:MODEL"
+totalsegmentator-trunk-cavities = "totalsegmentator_mlx.tasks.trunk_cavities:MODEL"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/totalsegmentator_mlx"]

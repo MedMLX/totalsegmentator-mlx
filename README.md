@@ -2,7 +2,7 @@
 
 # TotalSegmentator
 
-Segment 117 anatomical structures in CT scans with TotalSegmentator v2.
+Segment 117 CT structures, 50 MRI structures, and nine clinical subtasks with TotalSegmentator v2.
 
 [![PyPI](https://img.shields.io/pypi/v/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
@@ -22,11 +22,21 @@ Segment 117 anatomical structures in CT scans with TotalSegmentator v2.
 
 | Input | Output |
 | :--- | :--- |
-| 3D CT · NIfTI | Multilabel mask on the input grid |
+| 3D CT or MRI · NIfTI | Multilabel mask on the input grid |
 
 | Model | Weights download | Peak MLX memory | Measured on |
 | :--- | ---: | ---: | :--- |
 | `totalsegmentator` | 824 MB | 5.0 GB | Standard mode, 768×768×101 abdominal CT |
+| `totalsegmentator-mr` | 335 MB | 2.46 GB | Standard mode, 320×260×72 abdominal MRI |
+| `totalsegmentator-liver-segments` | 190 MB | 2.48 GB | 512×512×99 abdominal CT |
+| `totalsegmentator-liver-segments-mr` | 189 MB | 1.80 GB | 320×260×72 abdominal MRI |
+| `totalsegmentator-liver-lesions` | 190 MB | 2.53 GB | 512×512×99 abdominal CT |
+| `totalsegmentator-liver-lesions-mr` | 190 MB | 2.35 GB | 320×260×72 abdominal MRI |
+| `totalsegmentator-cerebral-bleed` | 241 MB | 2.86 GB | 140×140×84 head CT crop |
+| `totalsegmentator-pleural-effusion` | 191 MB | 2.19 GB | 240×200×170 chest CT |
+| `totalsegmentator-vertebrae-mr` | 123 MB | 2.44 GB | 320×260×72 abdominal MRI |
+| `totalsegmentator-kidney-cysts` | 190 MB | 2.37 GB | 512×512×99 abdominal CT |
+| `totalsegmentator-trunk-cavities` | 125 MB | 2.26 GB | 512×512×99 abdominal CT |
 
 ## Install
 
@@ -36,7 +46,7 @@ source .venv/bin/activate
 uv pip install "totalsegmentator-mlx>=0.4.2"
 ```
 
-The `run_batch` function, `precision` argument and `--precision` flag require the [development version](https://github.com/MedMLX/totalsegmentator-mlx/tree/dev).
+The MRI and CT subtasks, `run_batch`, `precision` and `--precision` require the [development version](https://github.com/MedMLX/totalsegmentator-mlx/tree/dev).
 
 ## Run
 
@@ -99,6 +109,32 @@ single model folder can be passed directly when only that dataset is needed.
 | `298/` | 6 mm total model | `coarse`; `roi_subset` |
 | `300/` | 6 mm body model | `body_seg` |
 
+### Subtasks
+
+Ten Apache-2.0 TotalSegmentator v2 subtasks live under `totalsegmentator_mlx.tasks`.
+Each module exposes `run` and `load_model`, and downloads only the folders it needs from
+`MedMLX/totalsegmentator-mlx`.
+
+| MedMLX model | Module | Input | Structures | Folders |
+| :--- | :--- | :--- | :--- | :--- |
+| `totalsegmentator-mr` | `mr` | 3D MRI | 50 whole-body structures (`standard`, `fast`, `coarse`, `classes`, `roi_subset`) | `850`–`853` |
+| `totalsegmentator-liver-segments` | `liver_segments` | 3D CT (HU) | 8 Couinaud liver segments (I–VIII) | `570`, `298` |
+| `totalsegmentator-liver-segments-mr` | `liver_segments_mr` | 3D MRI | 8 Couinaud liver segments (I–VIII) | `576`, `852` |
+| `totalsegmentator-liver-lesions` | `liver_lesions` | 3D CT (HU) | Liver lesions | `591`, `297` |
+| `totalsegmentator-liver-lesions-mr` | `liver_lesions_mr` | 3D MRI | Liver lesions | `589`, `852` |
+| `totalsegmentator-cerebral-bleed` | `cerebral_bleed` | 3D head CT (HU) | Intracerebral hemorrhage | `150`, `298` |
+| `totalsegmentator-pleural-effusion` | `pleural_effusion` | 3D chest CT (HU) | Lung, pleural effusion, pericardial effusion | `315`, `298` |
+| `totalsegmentator-vertebrae-mr` | `vertebrae_mr` | 3D MRI | 25 vertebrae (C1–L5) and sacrum | `756` |
+| `totalsegmentator-kidney-cysts` | `kidney_cysts` | 3D CT (HU) | Left and right kidney cysts | `789`, `298` |
+| `totalsegmentator-trunk-cavities` | `trunk_cavities` | 3D CT (HU) | Abdominal cavity, thoracic cavity, pericardium, mediastinum | `343` |
+
+```python
+from totalsegmentator_mlx.tasks import liver_segments, mr
+
+mri_result = mr.run(image_path="mri.nii.gz", output_dir="mr_out")
+liver_result = liver_segments.run(image_path="ct.nii.gz", output_dir="liver_out")
+```
+
 ### Several CTs
 
 `run` loads each network for its part and releases it before the next one. To
@@ -139,11 +175,11 @@ totalsegmentator-mlx predict --image-path ct.nii.gz --output-dir out
 
 ### Limits
 
-- Supports the `total` CT task: Dataset291–295, 297 and 298 (117 labels), plus
-  Dataset300 for body cropping.
-- Models use `3d_fullres`, fold 0, without mirroring.
-- Input and output are NIfTI. Other TotalSegmentator tasks and its extra export,
-  statistics and training options are unsupported.
+- Supports the `total` CT task (Dataset291–295, 297, 298 and 300 for body cropping) and the
+  ten Apache-2.0 MRI and CT subtasks listed above.
+- Models use fold 0 without mirroring (`3d_fullres`, or `3d_fullres_high` for Dataset591).
+- Input and output are NIfTI. License-gated TotalSegmentator tasks and upstream's extra
+  export, statistics and training options are unsupported.
 
 ## Use with MedMLX
 
