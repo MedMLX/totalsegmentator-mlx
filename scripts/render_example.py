@@ -5,15 +5,47 @@
 """Typeset the GitHub and Hub examples with the model guide's original posters.
 
 With Chrome installed, run from the repository root:
-    uv run docs/render_example.py ../medmlx.org/site/assets --hub-dir HUB_CARD_DIR
+    uv run scripts/render_example.py ../medmlx.org/site/assets --hub-dir HUB_CARD_DIR
 """
 
 import argparse
 import json
+from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Protocol, cast
 
-from playwright.sync_api import sync_playwright
+
+class _Locator(Protocol):
+    def screenshot(self, *, path: Path) -> None: ...
+
+
+class _Page(Protocol):
+    def goto(self, url: str) -> None: ...
+    def evaluate(self, expression: str) -> object: ...
+    def locator(self, selector: str) -> _Locator: ...
+
+
+class _Browser(Protocol):
+    def new_page(self, *, device_scale_factor: int) -> _Page: ...
+    def close(self) -> None: ...
+
+
+class _Chromium(Protocol):
+    def launch(self, *, channel: str, args: list[str]) -> _Browser: ...
+
+
+class _Playwright(Protocol):
+    chromium: _Chromium
+
+
+class _PlaywrightContext(Protocol):
+    def __enter__(self) -> _Playwright: ...
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None: ...
+
+
+class _SyncPlaywrightFactory(Protocol):
+    def __call__(self) -> _PlaywrightContext: ...
 
 LAYOUT = """<meta charset="utf-8">
 <style>
@@ -49,6 +81,10 @@ def render(assets: Path, hub: Path | None) -> None:
         if source["case"] != "fdg_0117d7f11f" or source["license"] != "CC BY-NC 4.0":
             raise ValueError(f"Check the {view} source against both captions")
 
+    sync_playwright = cast(
+        _SyncPlaywrightFactory,
+        import_module("playwright.sync_api").sync_playwright,
+    )
     with TemporaryDirectory() as work, sync_playwright() as playwright:
         layout = Path(work) / "panels.html"
         layout.write_text(
@@ -64,7 +100,9 @@ def render(assets: Path, hub: Path | None) -> None:
         page.goto(layout.as_uri())
         page.evaluate("Promise.all(Array.from(document.images, image => image.decode()))")
         page.evaluate("document.fonts.ready")
-        page.locator("#github").screenshot(path=Path(__file__).with_name("autopet.png"))
+        page.locator("#github").screenshot(
+            path=Path(__file__).resolve().parents[1] / "docs" / "autopet.png"
+        )
         if hub:
             page.locator("#hub").screenshot(path=hub / "showcase.png")
             page.locator("header").screenshot(path=hub / "banner.png")

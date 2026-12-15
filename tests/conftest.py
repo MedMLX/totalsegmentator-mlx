@@ -16,7 +16,9 @@ from totalsegmentator_mlx.models import TASK_SPACING, model_labels
 def ct_data() -> NDArray[np.float32]:
     """Read the external HCC-TACE-Seg HCC_063 contrast image."""
     default = Path.home() / ".cache" / "medmlx" / "test-data" / "hcc_063_ct.nii.gz"
-    path = os.environ.get("MEDMLX_TEST_CT", str(default))
+    path = Path(os.environ.get("MEDMLX_TEST_CT", str(default)))
+    if not path.is_file():
+        pytest.skip(f"Missing CT test fixture: {path}")
     return np.asarray(load_nifti(path).dataobj, dtype=np.float32)
 
 

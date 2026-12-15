@@ -2,23 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
+from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import nibabel as nib
 import numpy as np
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.files import PathLike, input_file, output_targets
+from medmlx_core.runtime import import_mlx
 from medmlx_core.weights import model_folder as weights_folder
 from medmlx_core.weights import weights_revision
+from numpy.typing import NDArray
 
 from totalsegmentator_mlx.engine import Networks
 from totalsegmentator_mlx.geometry import (
-    Labels,
     RestorationGrid,
     canonical_ct,
     load_ct,
@@ -52,6 +55,23 @@ class _Case:
     targets: dict[str, Path]
 
 
+@contextmanager
+def _open_memmap(
+    path: Path, *, mode: Literal["r", "r+", "w+"], shape: tuple[int, ...],
+) -> Generator[NDArray[np.uint8]]:
+    """Open a Fortran-order uint8 memmap and flush/close its backing descriptor on exit."""
+    array = np.memmap(path, dtype=np.uint8, mode=mode, shape=shape, order="F")
+    try:
+        yield cast(NDArray[np.uint8], array)
+    finally:
+        if mode != "r":
+            array.flush()
+        backing = getattr(array, "_mmap", None)
+        del array
+        if backing is not None:
+            backing.close()
+
+
 def _stage(request: Request, targets: dict[str, Path], directory: Path) -> _Case:
     source = load_ct(request.image)
     canonical = canonical_ct(source)
@@ -63,7 +83,8 @@ def _stage(request: Request, targets: dict[str, Path], directory: Path) -> _Case
     path = directory / "model-grid.nii"
     save_nifti(image, path)
     merged = directory / "labels.bin"
-    np.memmap(merged, dtype=np.uint8, mode="w+", shape=image.shape, order="F").fill(0)
+    with merged.open("wb") as handle:
+        handle.truncate(prod(image.shape))
     return _Case(path, merged, image.shape, grid, targets)
 
 
@@ -72,15 +93,16 @@ def _predict_group(
     force_split: bool, multimodel: bool,
 ) -> None:
     for case in cases:
-        image = nib.Nifti1Image.from_filename(case.image)
+        image = nib.Nifti1Image.from_filename(case.image, mmap=False)
         slabs = split_ct(image, force_split=force_split, multimodel=multimodel)
         ownership = slab_ownership(case.shape[2], len(slabs))
-        merged = np.memmap(case.merged, dtype=np.uint8, mode="r+", shape=case.shape, order="F")
-        for slab, (interior, destination) in zip(slabs, ownership, strict=True):
-            predicted = predictor.predict_nifti(slab)
-            local = np.asanyarray(predicted.dataobj)
-            merge_part(merged[:, :, destination], local[:, :, interior], task)
-            del predicted, local
+        with _open_memmap(case.merged, mode="r+", shape=case.shape) as merged:
+            for slab, (interior, destination) in zip(slabs, ownership, strict=True):
+                predicted = predictor.predict_nifti(slab)
+                local = np.asanyarray(predicted.dataobj)
+                merge_part(merged[:, :, destination], local[:, :, interior], task)
+                del predicted, local
+        del slabs, image
 
 
 def run_batch(
@@ -115,17 +137,19 @@ def run_batch(
             path, classes=classes, mode=mode, model_part=model_part, force_split=force_split,
         )
 
-    request = admit(inputs[0])
+    requests = [admit(path) for path in inputs]
+    task_ids, selected = requests[0].task_ids, requests[0].selected
+    if weights_path is None:
+        import_mlx()
     root = weights_folder("totalsegmentator", weights_path)
-    check_models(request, root, [path for group in outputs for path in group.values()])
+    check_models(requests[0], root, [path for group in outputs for path in group.values()])
     revision = weights_revision(root)
-    task_ids, selected = request.task_ids, request.selected
     with TemporaryDirectory(prefix="totalsegmentator-", dir=workspace_dir) as workspace:
         base = Path(workspace)
-        staged = [_stage(request, outputs[0], base / "0")]
-        del request
-        for index in range(1, len(inputs)):
-            staged.append(_stage(admit(inputs[index]), outputs[index], base / str(index)))
+        staged: list[_Case] = []
+        for index, (req, target) in enumerate(zip(requests, outputs, strict=True)):
+            staged.append(_stage(req, target, base / str(index)))
+        requests.clear()
         networks = Networks(retain=False, precision=precision)
         try:
             for task in task_ids:
@@ -139,8 +163,8 @@ def run_batch(
 
         results: list[RunResult] = []
         for case in staged:
-            labels = np.memmap(case.merged, dtype=np.uint8, mode="r", shape=case.shape, order="F")
-            restored = case.grid.restore(cast(Labels, labels))
+            with _open_memmap(case.merged, mode="r", shape=case.shape) as labels:
+                restored = case.grid.restore(labels)
             final = finish_labels(restored, selected, classes is not None)
             result = publish_result(final, None, case.targets, selected, mode, revision, precision)
             results.append(result)

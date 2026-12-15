@@ -56,7 +56,7 @@ def loaded_parts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     def warm_up(predictor: ControlledPredictor, task_id: int) -> None:
         """The controlled predictor has no Metal pipelines to initialize."""
 
-    monkeypatch.setattr("totalsegmentator_mlx.engine._load_predictor", load_predictor)
+    monkeypatch.setattr("totalsegmentator_mlx.engine.load_predictor", load_predictor)
     monkeypatch.setattr("totalsegmentator_mlx.engine._warm_up", warm_up)
     return loaded
 
@@ -90,9 +90,13 @@ def test_outer_workflow_matches_independent_reference(
     default = Path(__file__).resolve().parents[1] / "work" / "real-reference"
     directory = os.environ.get("MEDMLX_TEST_REFERENCES", str(default))
     fixtures = Path(directory)
-    expected = load_nifti(fixtures / f"{reference}_reference.nii.gz")
+    source_path = fixtures / f"{source}_ct.nii.gz"
+    ref_path = fixtures / f"{reference}_reference.nii.gz"
+    if not source_path.is_file() or not ref_path.is_file():
+        pytest.skip(f"Missing workflow reference fixture in {fixtures}")
+    expected = load_nifti(ref_path)
     result = run(
-        image_path=fixtures / f"{source}_ct.nii.gz",
+        image_path=source_path,
         output_dir=tmp_path,
         weights_path=model_root,
         **options,
@@ -111,6 +115,11 @@ def test_model_major_cohort_matches_reference_grids(
     default = Path(__file__).resolve().parents[1] / "work" / "real-reference"
     fixtures = Path(os.environ.get("MEDMLX_TEST_REFERENCES", str(default)))
     names = ("anisotropic", "permuted")
+    for name in names:
+        source_path = fixtures / f"{name}_ct.nii.gz"
+        ref_path = fixtures / f"{name}_reference.nii.gz"
+        if not source_path.is_file() or not ref_path.is_file():
+            pytest.skip(f"Missing workflow reference fixture in {fixtures}")
     results = run_batch(
         image_paths=[fixtures / f"{name}_ct.nii.gz" for name in names],
         output_dirs=[tmp_path / name for name in names], weights_path=model_root,

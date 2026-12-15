@@ -14,6 +14,7 @@ import numpy as np
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
+from medmlx_core.runtime import import_mlx
 from medmlx_core.timing import measure_stage
 from medmlx_core.weights import model_folder, weights_revision
 
@@ -142,6 +143,8 @@ def run(
         roi_subset=roi_subset, robust_crop=robust_crop, body_seg=body_seg,
         force_split=force_split, probabilities=probabilities, overwrite=overwrite,
     )
+    if weights_path is None:
+        import_mlx()
     folder = model_folder("totalsegmentator", weights_path)
     networks = Networks(retain=False, precision=precision)
     try:
@@ -171,6 +174,8 @@ class TotalSegmentatorModel:
 
         check_precision(precision)
         self._precision: Precision = precision
+        if weights_path is None:
+            import_mlx()
         self._folder = model_folder("totalsegmentator", weights_path)
         self._revision = weights_revision(self._folder)
         self._networks: Networks | None = Networks(retain=True, precision=precision)

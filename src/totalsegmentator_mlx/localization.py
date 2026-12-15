@@ -19,13 +19,15 @@ BODY_MARGIN_MM = 3.0
 _EXTREMITY_MIN_MM3 = np.float32(50000)
 
 
+_SCIPY_LABEL = cast(
+    Callable[[NDArray[np.bool_]], tuple[NDArray[np.int32], int]],
+    import_module("scipy.ndimage").label,
+)
+
+
 def _components(mask: NDArray[np.bool_]) -> tuple[NDArray[np.int32], int]:
     """Label 6-connected components with SciPy's default structure."""
-    label = cast(
-        Callable[[NDArray[np.bool_]], tuple[NDArray[np.int32], int]],
-        import_module("scipy.ndimage").label,
-    )
-    return label(mask)
+    return _SCIPY_LABEL(mask)
 
 
 def clean_body(labels: Labels, zooms: tuple[float, ...]) -> Labels:

@@ -7,7 +7,7 @@ the closest RAS+ axes, ``resample_ct`` moves to an isotropic model grid (mm) and
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Protocol, cast
@@ -23,6 +23,25 @@ from totalsegmentator_mlx.imageio import spatial_affine
 from totalsegmentator_mlx.resampling import cubic_zoom, nearest_labels
 
 type Labels = NDArray[np.uint8]
+
+
+class _CanonicalFn(Protocol):
+    def __call__(self, img: nib.Nifti1Image) -> object: ...
+
+
+class _OrientationsApi(Protocol):
+    def ornt_transform(
+        self, start_ornt: NDArray[np.float64], end_ornt: NDArray[np.float64]
+    ) -> NDArray[np.float64]: ...
+    def axcodes2ornt(self, axcodes: str) -> NDArray[np.float64]: ...
+    def io_orientation(self, affine: NDArray[np.float64]) -> NDArray[np.float64]: ...
+    def inv_ornt_aff(
+        self, ornt: NDArray[np.float64], shape: tuple[int, ...]
+    ) -> NDArray[np.float64]: ...
+
+
+_AS_CLOSEST_CANONICAL = cast(_CanonicalFn, import_module("nibabel.funcs").as_closest_canonical)
+_ORIENTATIONS = cast(_OrientationsApi, import_module("nibabel.orientations"))
 
 
 class DtypeSetter(Protocol):
@@ -56,11 +75,7 @@ def canonical_ct(source: nib.Nifti1Image) -> nib.Nifti1Image:
     """
     # Match upstream's header-free staging before canonical reorientation.
     clean = nib.Nifti1Image(np.asanyarray(source.dataobj), source.affine)
-    canonicalize = cast(
-        Callable[[nib.Nifti1Image], object],
-        import_module("nibabel").as_closest_canonical,
-    )
-    canonical = canonicalize(clean)
+    canonical = _AS_CLOSEST_CANONICAL(clean)
     if not isinstance(canonical, nib.Nifti1Image):
         raise InvalidInputError("Canonical CT must remain a NIfTI-1 image")
     return canonical
@@ -188,19 +203,14 @@ class RestorationGrid:
     def restore(self, labels: Labels) -> nib.Nifti1Image:
         """Scale model-grid labels and reverse the canonical orientation."""
         factors = np.asarray(self.canonical_shape) / np.asarray(labels.shape)
-        orientations = import_module("nibabel.orientations")
-        orientation = cast(Callable[[object], NDArray[np.float64]], orientations.io_orientation)
-        ras = cast(Callable[[str], NDArray[np.float64]], orientations.axcodes2ornt)
-        transform = cast(
-            Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.float64]],
-            orientations.ornt_transform,
-        )(ras("RAS"), orientation(self.source_affine))
-        restored = nearest_labels(labels, factors, transform)
-        inverse = cast(
-            Callable[[NDArray[np.float64], tuple[int, ...]], NDArray[np.float64]],
-            orientations.inv_ornt_aff,
+        transform = _ORIENTATIONS.ornt_transform(
+            _ORIENTATIONS.axcodes2ornt("RAS"),
+            _ORIENTATIONS.io_orientation(self.source_affine),
         )
-        affine = self.canonical_affine @ inverse(transform, self.canonical_shape)
+        restored = nearest_labels(labels, factors, transform)
+        affine = self.canonical_affine @ _ORIENTATIONS.inv_ornt_aff(
+            transform, self.canonical_shape
+        )
         if restored.shape != self.source_shape or not np.allclose(
             affine, self.source_affine, rtol=0, atol=1e-5
         ):
@@ -232,8 +242,8 @@ def crop_ct(
     resampling, and the
     affine translation moves to the first retained voxel.
     """
-    probe = nib.Nifti1Image(np.zeros((1, 1, 1), dtype=np.uint8), source.affine)
-    zooms = np.asarray(probe.header.get_zooms())
+    affine = spatial_affine(source)
+    zooms = np.linalg.norm(affine[:3, :3], axis=0)
     margin = (np.full(3, margin_mm) / zooms).astype(int)
     bounds = binary_mask_slices(mask)
     if bounds is None:
@@ -244,6 +254,6 @@ def crop_ct(
     ]
     box = (slice(lower[0], upper[0]), slice(lower[1], upper[1]), slice(lower[2], upper[2]))
     values = np.asanyarray(source.dataobj)[box].astype(np.int32)
-    affine = np.array(source.affine, dtype=np.float64, copy=True)
-    affine[:3, 3] = (affine @ np.array([*lower, 1], dtype=np.float64))[:3]
-    return nib.Nifti1Image(values, affine), box
+    shifted = np.array(affine, dtype=np.float64, copy=True)
+    shifted[:3, 3] = (shifted @ np.array([*lower, 1], dtype=np.float64))[:3]
+    return nib.Nifti1Image(values, shifted), box

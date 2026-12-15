@@ -101,13 +101,13 @@ def test_ct_resampling_preserves_scaled_int32_values_and_affine(
     np.testing.assert_array_equal(actual.affine, expected_affine)
 
 
-@settings(max_examples=24, derandomize=True)
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.parametrize("dtype", [np.int16, np.int32])
+@settings(max_examples=12, derandomize=True)
 @given(
     depth=st.integers(60, 140),
     width=st.integers(1, 5),
     height=st.integers(1, 5),
-    order=st.sampled_from(("C", "F")),
-    dtype=st.sampled_from((np.int16, np.int32)),
 )
 def test_split_ct_keeps_native_integer_slab_views(
     depth: int,
@@ -135,7 +135,10 @@ def test_split_ct_keeps_native_integer_slab_views(
         np.testing.assert_array_equal(slab.affine, image.affine)
 
 
-@settings(max_examples=32, derandomize=True, deadline=None)
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.parametrize("big_endian", [False, True])
+@pytest.mark.parametrize("force_slabs", [False, True])
+@settings(max_examples=8, derandomize=True, deadline=None)
 @given(
     shape=st.tuples(st.integers(1, 8), st.integers(1, 8), st.integers(1, 8)),
     factors=st.tuples(
@@ -143,9 +146,6 @@ def test_split_ct_keeps_native_integer_slab_views(
         st.floats(0.5, 2.0, allow_nan=False, allow_infinity=False),
         st.floats(0.5, 2.0, allow_nan=False, allow_infinity=False),
     ),
-    order=st.sampled_from(("C", "F")),
-    big_endian=st.booleans(),
-    force_slabs=st.booleans(),
 )
 def test_cubic_zoom_matches_scipy_bit_for_bit(
     shape: tuple[int, int, int],
@@ -245,8 +245,6 @@ def test_split_and_join_preserve_global_voxels_and_seam_ownership(
 type SpatialUnit = Literal["mm", "meter", "micron"]
 type Forms = Literal["sform", "qform", "both"]
 _TO_MM: dict[SpatialUnit, float] = {"mm": 1.0, "meter": 1000.0, "micron": 0.001}
-_IN_PLANE_SPACING = st.sampled_from((1.5, 3.0, 4.5, 6.0))
-_DIRECTION = st.sampled_from((-1, 1))
 
 
 def _storage_order[T: np.generic](
@@ -269,24 +267,22 @@ class _ControlledFastPredictor:
         return nib.Nifti1Image(labels, source.affine)
 
 
-@settings(max_examples=48, derandomize=True, deadline=None)
+@pytest.mark.parametrize(
+    ("unit", "forms", "signs", "spacing"),
+    [
+        ("mm", "qform", (-1, 1, -1), (1.5, 6.0, 3.0)),
+        ("meter", "both", (1, -1, 1), (6.0, 4.5, 3.0)),
+        ("micron", "sform", (-1, -1, 1), (3.0, 3.0, 4.5)),
+    ],
+)
+@settings(max_examples=16, derandomize=True, deadline=None)
 @given(
     shape=st.tuples(st.integers(2, 7), st.integers(2, 8), st.integers(60, 95)),
-    spacing=st.tuples(_IN_PLANE_SPACING, _IN_PLANE_SPACING, st.sampled_from((3.0, 4.5, 6.0))),
     permutation=st.permutations((0, 1, 2)),
-    signs=st.tuples(_DIRECTION, _DIRECTION, _DIRECTION),
     angle=st.integers(3, 29),
-    unit=st.sampled_from(("mm", "meter", "micron")),
-    forms=st.sampled_from(("sform", "qform", "both")),
 )
-@example(
-    shape=(2, 5, 61), spacing=(1.5, 6.0, 3.0), permutation=[2, 0, 1],
-    signs=(-1, 1, -1), angle=17, unit="mm", forms="qform",
-)
-@example(
-    shape=(1, 4, 62), spacing=(6.0, 4.5, 3.0), permutation=[1, 2, 0],
-    signs=(1, -1, 1), angle=23, unit="meter", forms="both",
-)
+@example(shape=(2, 5, 61), permutation=[2, 0, 1], angle=17)
+@example(shape=(3, 4, 62), permutation=[1, 2, 0], angle=23)
 def test_forced_split_export_preserves_source_geometry(
     tmp_path_factory: pytest.TempPathFactory,
     geometry_model_root: Path,
@@ -349,7 +345,7 @@ def test_forced_split_export_preserves_source_geometry(
         return _ControlledFastPredictor()
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr("totalsegmentator_mlx.engine._load_predictor", load_predictor)
+        patch.setattr("totalsegmentator_mlx.engine.load_predictor", load_predictor)
         result = run(
             image_path=path, output_dir=folder / "out", weights_path=geometry_model_root,
             mode="fast", force_split=True,

@@ -86,7 +86,7 @@ def record(ct_path: Path, output: Path) -> None:
         (config / "config.json").write_text(json.dumps({
             "totalseg_id": "reference", "send_usage_stats": False,
             "prediction_counter": 0, "statistics_disclaimer_shown": True,
-        }))
+        }, allow_nan=False))
         api = cast(UpstreamApi, import_module("totalsegmentator.python_api"))
         nnunet = cast(NnunetModule, import_module("totalsegmentator.nnunet"))
         maps = cast(LabelMaps, import_module("totalsegmentator.map_to_binary"))

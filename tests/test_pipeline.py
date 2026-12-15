@@ -13,7 +13,7 @@ from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecu
 from medmlx_core.volumes import save_nifti
 from numpy.typing import NDArray
 
-from totalsegmentator_mlx import engine, medmlx, run
+from totalsegmentator_mlx import engine, medmlx, run, run_batch
 from totalsegmentator_mlx.labels import LABELS, PART_LABELS
 from totalsegmentator_mlx.localization import clean_body, localization_mask
 from totalsegmentator_mlx.models import Mode, Precision, model_labels
@@ -95,14 +95,11 @@ def test_segment_rejects_bad_arguments(
         )
 
 
-@settings(max_examples=24, derandomize=True)
-@given(
-    retain=st.booleans(),
-    load_fails=st.booleans(),
-    prepare_fails=st.booleans(),
-    body_fails=st.booleans(),
-    warmup=st.booleans(),
-)
+@pytest.mark.parametrize("retain", [False, True])
+@pytest.mark.parametrize("load_fails", [False, True])
+@pytest.mark.parametrize("prepare_fails", [False, True])
+@pytest.mark.parametrize("body_fails", [False, True])
+@pytest.mark.parametrize("warmup", [False, True])
 def test_prepare_first_cleans_up_and_joins_worker_on_failure(
     tmp_path_factory: pytest.TempPathFactory,
     retain: bool,
@@ -124,10 +121,14 @@ def test_prepare_first_cleans_up_and_joins_worker_on_failure(
 
     worker_finished = False
     cache_clears = 0
+    load_calls = 0
+    fail_load = load_fails
     folder = tmp_path_factory.mktemp("prepare-first")
 
     def fake_load(_folder: Path, _task_id: int, *, precision: Precision = "source-fp32") -> object:
-        if load_fails:
+        nonlocal load_calls
+        load_calls += 1
+        if fail_load:
             raise LoadFailure("load failed")
         return object()
 
@@ -174,15 +175,19 @@ def test_prepare_first_cleans_up_and_joins_worker_on_failure(
                 if body_fails:
                     raise BodyFailure("body failed")
 
-    assert worker_finished
-    if not retain or load_fails or prepare_fails:
-        assert not networks.is_loaded(folder, 298)
-    else:
-        assert networks.is_loaded(folder, 298)
-    if not retain:
-        assert cache_clears >= 1
-    else:
-        assert cache_clears == 0
+        assert worker_finished
+        if not retain:
+            assert cache_clears >= 1
+        else:
+            assert cache_clears == 0
+
+        loads_before_probe = load_calls
+        fail_load = False
+        networks.with_part(folder, 298, lambda _predictor: None)
+        if not retain or load_fails or prepare_fails:
+            assert load_calls == loads_before_probe + 1
+        else:
+            assert load_calls == loads_before_probe
 
 
 type ExistingKind = Literal["absent", "file", "symlink", "dangling_symlink"]
@@ -204,16 +209,26 @@ class _StubPredictor:
         return _StubPrediction(self.predict_nifti(source))
 
 
-@settings(max_examples=24, derandomize=True, deadline=None)
-@given(
-    existing_states=st.tuples(
-        st.sampled_from(("absent", "file", "symlink", "dangling_symlink")),
-        st.sampled_from(("absent", "file", "symlink", "dangling_symlink")),
-        st.sampled_from(("absent", "file", "symlink", "dangling_symlink")),
-    ),
-    overwrite=st.booleans(),
-    probabilities=st.booleans(),
-    fail_stage=st.sampled_from(("none", "write_prob", "replace_second")),
+@pytest.mark.parametrize(
+    "existing_states",
+    [
+        ("absent", "absent", "absent"),
+        ("file", "absent", "absent"),
+        ("absent", "symlink", "file"),
+        ("file", "symlink", "dangling_symlink"),
+        ("dangling_symlink", "absent", "absent"),
+        ("symlink", "symlink", "symlink"),
+    ],
+)
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize(
+    "probabilities,fail_stage",
+    [
+        (False, "none"),
+        (True, "none"),
+        (True, "write_prob"),
+        (True, "replace_second"),
+    ],
 )
 def test_run_publication_handles_links_and_restores_on_failure(
     tmp_path_factory: pytest.TempPathFactory,
@@ -264,7 +279,7 @@ def test_run_publication_handles_links_and_restores_on_failure(
 
     any_existing = any(kind != "absent" for kind in existing_states)
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(engine, "_load_predictor", stub_load)
+        patch.setattr(engine, "load_predictor", stub_load)
         if not overwrite and any_existing:
             with pytest.raises(InvalidInputError):
                 run(
@@ -345,22 +360,20 @@ def test_run_publication_handles_links_and_restores_on_failure(
     assert not list(out_dir.glob(".medmlx-staging-*"))
 
 
-@settings(max_examples=32, derandomize=True)
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.parametrize("dtype", [np.uint8, np.int16, np.int32])
+@settings(max_examples=12, derandomize=True)
 @given(
     shape=st.tuples(st.integers(1, 5), st.integers(1, 5), st.integers(1, 5)),
-    order=st.sampled_from(("C", "F")),
-    dtype=st.sampled_from((np.uint8, np.int16, np.int32)),
     task_ids=st.lists(
         st.sampled_from((291, 292, 293, 294, 295, 297, 298, 300)), min_size=1, max_size=4
     ),
-    inject_invalid=st.booleans(),
 )
 def test_merge_part_matches_reference_priority_and_is_atomic_on_error(
     shape: tuple[int, int, int],
     order: Literal["C", "F"],
     dtype: type[np.uint8] | type[np.int16] | type[np.int32],
     task_ids: list[int],
-    inject_invalid: bool,
 ) -> None:
     """Later nonzero parts overwrite earlier ones, background stays, errors keep combined intact."""
     rng = np.random.default_rng(sum(shape) + len(task_ids))
@@ -383,15 +396,35 @@ def test_merge_part_matches_reference_priority_and_is_atomic_on_error(
                 expected[idx] = global_ids[part[val]] if task_id in PART_LABELS else val
     np.testing.assert_array_equal(combined, expected)
 
-    if inject_invalid:
-        bad_task = task_ids[-1]
-        bad_val = -1 if dtype is not np.uint8 else max(model_labels(bad_task)) + 1
-        bad_local = np.zeros(shape, dtype=dtype, order=order)
-        bad_local.flat[-1] = bad_val
-        before = combined.copy()
-        with pytest.raises(ModelExecutionError):
-            merge_part(combined, bad_local, bad_task)
-        np.testing.assert_array_equal(combined, before)
+    bad_task = task_ids[-1]
+    bad_val = -1 if dtype is not np.uint8 else max(model_labels(bad_task)) + 1
+    bad_local = np.zeros(shape, dtype=dtype, order=order)
+    bad_local.flat[-1] = bad_val
+    before = combined.copy()
+    with pytest.raises(ModelExecutionError):
+        merge_part(combined, bad_local, bad_task)
+    np.testing.assert_array_equal(combined, before)
+
+
+def test_run_batch_validates_all_inputs_before_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ct_data: NDArray[np.float32],
+) -> None:
+    """Reject a bad later batch input before triggering any weights download."""
+
+    def download(model_id: str, **options: object) -> NoReturn:
+        raise AssertionError(f"downloaded {model_id} before validating all inputs")
+
+    monkeypatch.setattr("medmlx_core.weights.weights_dir", download)
+    first = tmp_path / "first.nii.gz"
+    save_nifti(nib.Nifti1Image(ct_data[200:208, 200:208, 40:48].astype(np.int16), np.eye(4)), first)
+    second = tmp_path / "missing.nii.gz"
+    with pytest.raises(InvalidInputError):
+        run_batch(
+            image_paths=[first, second],
+            output_dirs=[tmp_path / "out1", tmp_path / "out2"],
+            weights_path=None,
+            mode="fast",
+        )
 
 
 def test_clean_body_and_localization_mask_match_upstream_thresholds() -> None:

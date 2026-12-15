@@ -33,7 +33,6 @@ _runtime_lock = RLock()
 _warmed: set[tuple[int, Precision]] = set()
 
 type NetworkKey = tuple[Path, int]
-type ModelIdentity = tuple[tuple[int, int, int, int, int] | None, ...]
 
 
 class Networks:
@@ -85,8 +84,8 @@ class Networks:
                     predictor = None
                     if not self._retain:
                         self._release(key)
-                return
-        yield prepare()
+            else:
+                yield prepare()
 
     def with_part[T](
         self, folder: Path, task_id: int, operation: Callable[[ModelFolderPredictor], T],
@@ -130,10 +129,6 @@ class Networks:
             self._loaded.clear()
             _clear_mlx_cache()
 
-    def is_loaded(self, folder: Path, task_id: int) -> bool:
-        """Return whether ``(folder, task_id)`` is currently cached in memory."""
-        return (folder.resolve(), task_id) in self._loaded
-
     def _network(self, key: NetworkKey) -> ModelFolderPredictor:
         predictor = self._loaded.get(key)
         if predictor is None:
@@ -154,27 +149,6 @@ def _clear_mlx_cache() -> None:
         import mlx.core as mx
 
         mx.clear_cache()
-
-
-def _model_identity(folder: Path) -> ModelIdentity:
-    """Identify the model files by inode, size and times, to detect edits during loading."""
-    paths = (
-        folder / "plans.json",
-        folder / "dataset.json",
-        folder / "fold_0/checkpoint_final/state.json",
-        folder / "fold_0/checkpoint_final/weights.safetensors",
-        folder / "conversion.json",
-    )
-    identities: list[tuple[int, int, int, int, int] | None] = []
-    for path in paths:
-        if path.name == "conversion.json" and not path.exists():
-            identities.append(None)
-            continue
-        info = path.stat()
-        identities.append(
-            (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        )
-    return tuple(identities)
 
 
 def _step_fraction(task_id: int) -> float:
@@ -207,20 +181,8 @@ def load_predictor(
 
     Raises:
         ModelExecutionError: Metal is unavailable, the model does not take one CT channel,
-            a non-body model carries test-time mirroring axes, or the model files changed
-            while loading.
+            or a non-body model carries test-time mirroring axes.
     """
-    identity = _model_identity(folder)
-    predictor = _load_predictor(folder, task_id, precision=precision)
-    if _model_identity(folder) != identity:
-        raise ModelExecutionError("Model files changed while loading; retry with stable assets")
-    return predictor
-
-
-def _load_predictor(
-    folder: Path, task_id: int, *, precision: Precision = PRECISION,
-) -> ModelFolderPredictor:
-    """Build the predictor; ``load_predictor`` checks the files around this call."""
     from nnunet_mlx import ModelFolderPredictor, load_model_bundle
     from nnunet_mlx.runtime import runtime_info
 

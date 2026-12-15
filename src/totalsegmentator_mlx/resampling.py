@@ -92,9 +92,9 @@ def cubic_zoom(
         out=np.ones(3, dtype=np.float64),
         where=np.asarray(shape) != 1,
     )
-    scipy = import_module("scipy.ndimage")
-    filter_line = cast(SplineFilter, scipy.spline_filter1d)
-    sample = cast(CoordinateSampler, scipy.map_coordinates)
+    scipy_ndimage = import_module("scipy.ndimage")
+    filter_line = cast(SplineFilter, scipy_ndimage.spline_filter1d)
+    sample = cast(CoordinateSampler, scipy_ndimage.map_coordinates)
     padding = 12  # SciPy's nearest-boundary prefilter extension.
     nx, ny, nz = values.shape
     # Retain only the four-tap stencil from -1 through size + 1 on each axis.

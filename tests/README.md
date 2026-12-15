@@ -9,7 +9,7 @@ For the upstream workflow tests, use an environment with TotalSegmentator
 2.12.0 to generate references outside Git:
 
 ```sh
-python tests/record_workflow_reference.py \
+python scripts/record_workflow_reference.py \
   --ct "${MEDMLX_TEST_CT:-$HOME/.cache/medmlx/test-data/hcc_063_ct.nii.gz}" \
   --output-dir "${MEDMLX_TEST_REFERENCES:-work/real-reference}"
 ```
