@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 import numpy as np
+from medmlx_core.declarations import ModelDeclaration
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
     from totalsegmentator_mlx.engine import Networks
     from totalsegmentator_mlx.pipeline import Request
 
-MODEL = {
+MODEL: ModelDeclaration = {
     "id": "totalsegmentator",
     "label": "TotalSegmentator",
     "task": "segmentation",
