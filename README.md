@@ -2,7 +2,7 @@
 
 # TotalSegmentator
 
-Segment 117 structures in CT with TotalSegmentator v2 in native MLX.
+Segment 117 anatomical structures in CT scans with TotalSegmentator v2.
 
 [![PyPI](https://img.shields.io/pypi/v/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
@@ -14,7 +14,7 @@ Segment 117 structures in CT with TotalSegmentator v2 in native MLX.
 
 <a href="https://medmlx.org/models/totalsegmentator-mlx/"><img src="https://raw.githubusercontent.com/MedMLX/totalsegmentator-mlx/main/docs/autopet.png" alt="TotalSegmentator v2 on one CT scan, with 3D surfaces on the left and an axial slice with organ labels on the right" width="100%"></a>
 
-<sub>Standard mode (1.5 mm) · One <a href="https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite">autoPET-III-Lite</a> scan · <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a> · Surfaces smoothed for display</sub>
+<sub>3D surfaces and axial labels from one [autoPET-III-Lite](https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite) CT ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)). Standard mode at 1.5 mm, with surfaces smoothed for display.</sub>
 
 [Model guide](https://medmlx.org/models/totalsegmentator-mlx/) · [Weights](https://huggingface.co/MedMLX/totalsegmentator-mlx) · [Original model](https://github.com/wasserth/TotalSegmentator)
 
@@ -35,6 +35,8 @@ uv venv --python 3.13
 source .venv/bin/activate
 uv pip install "totalsegmentator-mlx>=0.4.2"
 ```
+
+The `run_batch` function, `precision` argument and `--precision` flag require the [development version](https://github.com/MedMLX/totalsegmentator-mlx/tree/dev).
 
 ## Run
 
