@@ -2,7 +2,7 @@
 
 Only network inference is controlled. The independent reference executes its
 real reorientation, resampling, five-part merging and output restoration, and
-for the newer fixtures TotalSegmentator 2.12.0's tiers, crops and body cleanup.
+TotalSegmentator 2.18.0's tiers, crops and body cleanup.
 Fixture provenance documents the source revisions and the controlled labels.
 """
 

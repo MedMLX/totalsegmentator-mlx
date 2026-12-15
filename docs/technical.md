@@ -26,28 +26,16 @@ The table reports medians. The standard warm interval reached into the
 2% minimum-effect band. The largest fast-mode process peaks were 8.07 GiB
 for 0.3.0 and 8.08 GiB for the port.
 
-## Cubic resampling footprint
+## Upstream parity
 
-The M1 Max resampled HCC_074 to 240 × 240 × 308 voxels at 1.5 mm.
-These are median peak process footprints from six paired rounds. The
-16-worker runs forced that count on the 10-core M1 Max.
+The CT, MRI and subtask pipelines follow TotalSegmentator 2.18.0. Inputs are
+resampled linearly to the model grid, upstream's default since 2.16. Every
+`total` and `total_mr` model is tiled with step 0.8 at each resolution; the
+body model uses 0.5. Against 2.18.0 on CPU with default
+settings, these masks had no differing voxels:
 
-| Cubic workers | Planes per sampling slab | Peak footprint | Change |
-| ---: | ---: | ---: | ---: |
-| 8 (0.3.0) | 8 | 1,481 MiB | |
-| 16 | 8 | 1,593 MiB | +7.6% |
-| 16 | 4 | 1,493 MiB | +0.8% |
-| 10 (M1 Max default) | 6 | 1,475 MiB | −0.4% |
-
-The sampler can use up to 16 workers. It sizes each slab so the coordinate
-buffers cover at most 64 planes in total, matching the eight-worker budget.
-The float64 CT array is temporary for the spline pass. The resampled int32
-values and affine matched 0.3.0 with both 10 and 16 bounded workers.
-
-## Output equivalence
-
-The timed fast and standard runs produced the same mask voxels, affine and
-header, including extensions, as 0.3.0. Each mask opened in NiBabel, and its
-single gzip member decoded to the serial writer's NIfTI bytes. With
-probabilities enabled on HCC_039, fast and standard organs runs also produced
-byte-identical `.npz` and `.pkl` sidecars.
+| Input | Runs |
+| --- | --- |
+| HCC-TACE-Seg HCC_063 CT, 512 × 512 × 99 | Standard, fast, coarse, `liver_lesions` |
+| autoPET FDG whole-body CT, 400 × 400 × 284 | Fast, coarse |
+| Abdominal MRI, 320 × 260 × 72 | `total_mr` standard and fast |

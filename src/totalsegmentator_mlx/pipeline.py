@@ -288,7 +288,7 @@ def run_request(
     """Segment a checked request whose models ``check_models`` admitted.
 
     The CT (finite, 3D, Hounsfield units, millimeter or unspecified spatial units) is
-    reoriented to RAS, resampled with a cubic spline to the model grid (1.5, 3 or 6 mm)
+    reoriented to RAS, resampled linearly to the model grid (1.5, 3 or 6 mm)
     and staged as int32. No intensity clipping or normalization happens in this package;
     the staged values go to the nnunet-mlx engine as they are. Labels are restored by
     nearest neighbor to the input shape, affine and orientation. The label image is

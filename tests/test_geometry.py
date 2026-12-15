@@ -19,7 +19,7 @@ from totalsegmentator_mlx import resampling, run
 from totalsegmentator_mlx.geometry import join_slabs, resample_ct, split_ct
 from totalsegmentator_mlx.imageio import save_nifti
 from totalsegmentator_mlx.models import Precision
-from totalsegmentator_mlx.resampling import cubic_zoom, nearest_labels
+from totalsegmentator_mlx.resampling import linear_zoom, nearest_labels
 
 
 class ScipyZoom(Protocol):
@@ -30,7 +30,7 @@ class ScipyZoom(Protocol):
         input: NDArray[np.float64],
         zoom: NDArray[np.float64],
         *,
-        order: Literal[0, 3],
+        order: Literal[0, 1],
         mode: Literal["nearest"],
     ) -> NDArray[np.float64]:
         """Run SciPy zoom as the independent resampling reference."""
@@ -48,20 +48,20 @@ class SerializedImage(Protocol):
 scipy_zoom = cast(ScipyZoom, import_module("scipy.ndimage").zoom)
 
 
-@pytest.mark.parametrize("order", [0, 3])
+@pytest.mark.parametrize("order", [0, 1])
 @pytest.mark.parametrize("factor", [None, 1.0, 0.99])
 @pytest.mark.parametrize(
     "shape,target",
     [((1, 3, 7), (5, 1, 9)), ((17, 21, 6), (27, 18, 17)), ((16, 15, 14), (7, 11, 3))],
 )
-def test_resampling_matches_scipy_coordinates_and_cubic_coefficients(
-    order: Literal[0, 3],
+def test_resampling_matches_scipy_nearest_and_linear_zoom(
+    order: Literal[0, 1],
     factor: float | None,
     shape: tuple[int, int, int],
     target: tuple[int, int, int],
     ct_data: NDArray[np.float32],
 ) -> None:
-    """Compare nearest and cubic resampling exactly with SciPy across shapes."""
+    """Compare nearest and linear resampling exactly with SciPy across shapes."""
     image = ct_data[200:200 + shape[0], 200:200 + shape[1], 40:40 + shape[2]]
     source = np.asarray(image > 50, dtype=np.uint8) if order == 0 else image.astype(">f8")
     source = source.transpose(2, 1, 0)[::-1]
@@ -73,8 +73,8 @@ def test_resampling_matches_scipy_coordinates_and_cubic_coefficients(
         actual = nearest_labels(source, factors)
     else:
         float_source = cast(NDArray[np.float64], source)
-        expected = scipy_zoom(float_source, factors, order=3, mode="nearest")
-        actual = cubic_zoom(float_source, factors)
+        expected = scipy_zoom(float_source, factors, order=1, mode="nearest")
+        actual = linear_zoom(float_source, factors)
     assert actual.dtype == expected.dtype
     np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
 
@@ -90,7 +90,7 @@ def test_ct_resampling_preserves_scaled_int32_values_and_affine(
     source = nib.Nifti1Image.from_bytes(cast(SerializedImage, source).to_bytes())
     factors = np.asarray(source.header.get_zooms(), dtype=np.float64) / 1.5
     decoded = cast(NDArray[np.float64], source.get_fdata())
-    expected = scipy_zoom(decoded, factors, order=3, mode="nearest").astype(np.int32)
+    expected = scipy_zoom(decoded, factors, order=1, mode="nearest").astype(np.int32)
     expected_affine = np.array(source.affine, copy=True)
     expected_affine[:3, :3] /= factors
 
@@ -147,14 +147,14 @@ def test_split_ct_keeps_native_integer_slab_views(
         st.floats(0.5, 2.0, allow_nan=False, allow_infinity=False),
     ),
 )
-def test_cubic_zoom_matches_scipy_bit_for_bit(
+def test_linear_zoom_matches_scipy_bit_for_bit(
     shape: tuple[int, int, int],
     factors: tuple[float, float, float],
     order: Literal["C", "F"],
     big_endian: bool,
     force_slabs: bool,
 ) -> None:
-    """Match SciPy 3D cubic zoom bit-for-bit in both single-slab and multi-slab modes."""
+    """Match SciPy 3D linear zoom bit-for-bit with one slab or one plane per slab."""
     target = tuple(round(size * factor) for size, factor in zip(shape, factors, strict=True))
     if any(dim < 1 for dim in target):
         return
@@ -163,49 +163,25 @@ def test_cubic_zoom_matches_scipy_bit_for_bit(
         rng.normal(-400.0, 500.0, shape), dtype=">f8" if big_endian else np.float64, order=order
     )
     zoom_factors = np.asarray(factors, dtype=np.float64)
-    expected = scipy_zoom(values, zoom_factors, order=3, mode="nearest")
+    expected = scipy_zoom(values, zoom_factors, order=1, mode="nearest")
     with pytest.MonkeyPatch.context() as patch:
         if force_slabs:
-            patch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 0)
-            patch.setattr(resampling, "_CUBIC_SLAB_BYTES", 1)
-            # Split the coefficient planes into pairs, including a partial last pair.
-            patch.setattr(resampling, "_CUBIC_STRIP_BYTES", 16 * (shape[1] + 24) * (shape[2] + 24))
-        actual = cubic_zoom(values, zoom_factors)
-        staged = cubic_zoom(values, zoom_factors, truncate=True)
+            patch.setattr(resampling, "_LINEAR_SLAB_BYTES", 1)
+        actual = linear_zoom(values, zoom_factors)
+        staged = linear_zoom(values, zoom_factors, truncate=True)
     assert actual.dtype == np.float64
     np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
     np.testing.assert_array_equal(staged, expected.astype(np.int32), strict=True)
 
 
-@pytest.mark.parametrize("mapped", [False, True])
-def test_cubic_zoom_preserves_ct_truncation_at_integer_boundary(
-    mapped: bool, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Rounding a long, nearly constant stretch before truncation can shift a CT value by one."""
-    values = np.random.default_rng(0).integers(-1000, 1500, (149, 16, 8)).astype(np.float64)
-    values[15:120] = 0
-    values[:, 5] = 2
-    values *= 1.0 - 3 * np.finfo(np.float64).eps
-    factors = np.array([1.0, 1.0, 1.5], dtype=np.float64)
-    expected = scipy_zoom(values, factors, order=3, mode="nearest")
-    if mapped:
-        monkeypatch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 0)
-    monkeypatch.setattr(resampling, "_CUBIC_STRIP_BYTES", 1)
-    monkeypatch.setattr(resampling, "_CUBIC_SLAB_BYTES", 1)
-    actual = cubic_zoom(values, factors)
-    np.testing.assert_array_equal(actual.astype(np.int32), expected.astype(np.int32))
-    np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
-
-
-def test_cubic_zoom_multi_slab_exact_integer_scale_boundary() -> None:
-    """Compute global padded coordinates before subtracting the discarded planes."""
+def test_linear_zoom_downsamples_across_single_plane_slabs() -> None:
+    """Shift each slab's coordinates by its first source plane without changing a sample."""
     values = np.random.default_rng(0).normal(size=(243, 8, 8)).astype(np.float64)
     factors = np.array([95.0 / 243.0, 1.0, 1.0], dtype=np.float64)
-    expected = scipy_zoom(values, factors, order=3, mode="nearest")
+    expected = scipy_zoom(values, factors, order=1, mode="nearest")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(resampling, "_CUBIC_FULL_LIMIT_BYTES", 1)
-        patch.setattr(resampling, "_CUBIC_SLAB_BYTES", 64 * 1024)
-        actual = cubic_zoom(values, factors)
+        patch.setattr(resampling, "_LINEAR_SLAB_BYTES", 1)
+        actual = linear_zoom(values, factors)
     np.testing.assert_array_equal(actual.view(np.uint8), expected.view(np.uint8))
 
 
@@ -331,7 +307,7 @@ def test_forced_split_export_preserves_source_geometry(
     prepared = (
         ct.astype(np.int32)
         if np.all(factors == 1)
-        else scipy_zoom(ct.astype(np.float64), factors, order=3, mode="nearest").astype(np.int32)
+        else scipy_zoom(ct.astype(np.float64), factors, order=1, mode="nearest").astype(np.int32)
     )
     reference = _controlled_labels(prepared).astype(np.float64)
     restored = scipy_zoom(

@@ -6,7 +6,7 @@ contrast CT at `~/.cache/medmlx/test-data/hcc_063_ct.nii.gz` by default.
 and assign controlled spatial geometry where needed.
 
 For the upstream workflow tests, use an environment with TotalSegmentator
-2.12.0 to generate references outside Git:
+2.18.0 to generate references outside Git:
 
 ```sh
 python scripts/record_workflow_reference.py \

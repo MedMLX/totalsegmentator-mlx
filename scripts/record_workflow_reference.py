@@ -1,4 +1,4 @@
-"""Record TotalSegmentator 2.12.0 outer workflows on an HCC-TACE CT crop."""
+"""Record TotalSegmentator 2.18.0 outer workflows on an HCC-TACE CT crop."""
 
 from __future__ import annotations
 
@@ -58,8 +58,8 @@ def save_image(image: nib.Nifti1Image, path: Path) -> None:
 
 def record(ct_path: Path, output: Path) -> None:
     """Run pinned upstream resampling and merging with controlled network labels."""
-    if metadata.version("TotalSegmentator") != "2.12.0":
-        raise ValueError("The workflow reference requires TotalSegmentator 2.12.0")
+    if metadata.version("TotalSegmentator") != "2.18.0":
+        raise ValueError("The workflow reference requires TotalSegmentator 2.18.0")
     ct = load_image(ct_path)
     if ct.affine is None:
         raise ValueError("The HCC-TACE CT must have a spatial affine")

@@ -20,7 +20,7 @@ from medmlx_core.volumes import NiftiHeader, StoredScalar, Volume
 from numpy.typing import NDArray
 
 from totalsegmentator_mlx.imageio import spatial_affine
-from totalsegmentator_mlx.resampling import cubic_zoom, nearest_labels
+from totalsegmentator_mlx.resampling import linear_zoom, nearest_labels
 
 type Labels = NDArray[np.uint8]
 
@@ -82,14 +82,15 @@ def canonical_ct(source: nib.Nifti1Image) -> nib.Nifti1Image:
 
 
 def resample_ct(image: nib.Nifti1Image, target: float) -> nib.Nifti1Image:
-    """Stage cubic CT values on an isotropic ``target`` mm grid as int32, as upstream does.
+    """Stage linearly resampled CT values on an isotropic ``target`` mm grid as int32.
 
     ``image`` is canonical-orientation CT whose header zooms are the voxel size in mm.
-    Resampling is a cubic spline (SciPy ``zoom`` semantics, nearest boundary) in float64;
-    results are then cast to int32, which truncates toward zero. When the spacing already
+    Resampling is linear (SciPy ``zoom`` with ``order=1``, nearest boundary) in float64,
+    upstream's default since TotalSegmentator 2.16; results are then cast to int32,
+    which truncates toward zero. When the spacing already
     equals ``target`` the values are only cast. Raises ``InvalidInputError`` if the field
     of view is smaller than one model voxel. The input validator does not check that
-    intensities or spline overshoots fit in int32 before conversion.
+    intensities fit in int32 before conversion.
     """
     spacing = np.asarray(image.header.get_zooms(), dtype=np.float64)
     factors = spacing / target
@@ -99,9 +100,9 @@ def resample_ct(image: nib.Nifti1Image, target: float) -> nib.Nifti1Image:
     if np.array_equal(spacing, [target] * 3):
         values = np.asanyarray(image.dataobj).astype(np.int32)
     else:
-        # cubic_zoom widens each padded slab to float64 itself; a whole-volume
+        # linear_zoom widens each source slab to float64 itself; a whole-volume
         # float64 copy here would add 8 bytes per voxel and change no value.
-        values = cubic_zoom(np.asanyarray(image.dataobj), factors, truncate=True)
+        values = linear_zoom(np.asanyarray(image.dataobj), factors, truncate=True)
     affine = np.array(image.affine, copy=True)
     affine[:3, :3] /= factors
     return nib.Nifti1Image(values, affine)

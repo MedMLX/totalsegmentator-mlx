@@ -47,7 +47,7 @@ from totalsegmentator_mlx.models import (
     read_object,
 )
 from totalsegmentator_mlx.output import add_label_table
-from totalsegmentator_mlx.resampling import cubic_zoom
+from totalsegmentator_mlx.resampling import linear_zoom
 
 if TYPE_CHECKING:
     from nnunet_mlx import ModelFolderPredictor
@@ -520,9 +520,9 @@ def _resample_image(
             data.astype(np.float32) if preserve_float else data.astype(np.int32)
         )
     elif preserve_float:
-        staged = cubic_zoom(data, factors, truncate=False).astype(np.float32)
+        staged = linear_zoom(data, factors, truncate=False).astype(np.float32)
     else:
-        staged = cubic_zoom(data, factors, truncate=True)
+        staged = linear_zoom(data, factors, truncate=True)
     affine = np.array(canonical.affine, copy=True)
     affine[:3, :3] /= factors
     return nib.Nifti1Image(staged, affine)

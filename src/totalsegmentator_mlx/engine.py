@@ -152,8 +152,12 @@ def _clear_mlx_cache() -> None:
 
 
 def _step_fraction(task_id: int) -> float:
-    """Return upstream's tile step: 0.8 below a 3 mm grid and 0.5 otherwise."""
-    return 0.8 if TASK_SPACING[task_id] < 3.0 else 0.5
+    """Return upstream's tile step: 0.8 for every ``total`` model and 0.5 for the body model.
+
+    TotalSegmentator 2.16 and later use 0.8 for the ``total`` task at 1.5, 3 and 6 mm,
+    including the rough 6 mm crop model; 2.15 and earlier used 0.8 only below 3 mm.
+    """
+    return 0.5 if task_id == BODY_MODEL else 0.8
 
 
 def _warm_up(predictor: ModelFolderPredictor, task_id: int) -> None:
