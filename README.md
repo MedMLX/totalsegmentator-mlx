@@ -28,14 +28,14 @@ Segment 117 CT structures, 50 MRI structures, and 25 clinical subtasks with Tota
 | :--- | ---: | ---: | :--- |
 | `totalsegmentator` | 824 MB | 5.0 GB | Standard mode, 768×768×101 abdominal CT |
 | `totalsegmentator-mr` | 335 MB | 2.46 GB | Standard mode, 320×260×72 abdominal MRI |
-| `totalsegmentator-liver-segments` | 190 MB | 2.48 GB | 512×512×99 abdominal CT |
+| `totalsegmentator-liver-segments` | 190 MB | 2.68 GB | 512×512×99 abdominal CT |
 | `totalsegmentator-liver-segments-mr` | 189 MB | 1.80 GB | 320×260×72 abdominal MRI |
-| `totalsegmentator-liver-lesions` | 190 MB | 2.53 GB | 512×512×99 abdominal CT |
+| `totalsegmentator-liver-lesions` | 190 MB | 2.72 GB | 512×512×99 abdominal CT |
 | `totalsegmentator-liver-lesions-mr` | 190 MB | 2.35 GB | 320×260×72 abdominal MRI |
 | `totalsegmentator-cerebral-bleed` | 241 MB | 2.86 GB | 140×140×84 head CT crop |
 | `totalsegmentator-pleural-effusion` | 191 MB | 2.19 GB | 240×200×170 chest CT |
 | `totalsegmentator-vertebrae-mr` | 123 MB | 2.44 GB | 320×260×72 abdominal MRI |
-| `totalsegmentator-kidney-cysts` | 190 MB | 2.37 GB | 512×512×99 abdominal CT |
+| `totalsegmentator-kidney-cysts` | 190 MB | 2.56 GB | 512×512×99 abdominal CT |
 | `totalsegmentator-trunk-cavities` | 125 MB | 2.26 GB | 512×512×99 abdominal CT |
 | `totalsegmentator-body` | 191 MB | 2.32 GB | 256×256×99 abdominal CT crop |
 | `totalsegmentator-body-mr` | 145 MB | 3.18 GB | 256×256×72 abdominal MRI |

@@ -34,7 +34,7 @@ from totalsegmentator_mlx.geometry import (
     source_labels,
 )
 from totalsegmentator_mlx.imageio import spatial_affine
-from totalsegmentator_mlx.localization import ROI_MARGIN_MM, localization_mask
+from totalsegmentator_mlx.localization import ROI_MARGIN_MM, clean_body, localization_mask
 from totalsegmentator_mlx.models import (
     MODES,
     PRECISION,
@@ -441,7 +441,9 @@ class SubtaskSpec:
     crop_channel_name: ChannelName | None = None
     crop_spacing: float = 6.0
     crop_roi_ids: frozenset[int] = frozenset()
-    crop_margin_mm: float = 10.0
+    # Upstream crops with a 20 mm margin around the default rough model's ROI; a dedicated
+    # crop model (``crop_spec``) keeps the task's own margin.
+    crop_margin_mm: float = ROI_MARGIN_MM
     crop_spec: SubtaskSpec | None = None
     label_remaps: Mapping[int, Mapping[int, int]] | None = None
     default_precision: Precision = PRECISION
@@ -658,6 +660,9 @@ def _apply_remap(local: Labels, remap: Mapping[int, int] | None) -> Labels:
     return lut[local]
 
 
+_CT_BODY_TASKS = ((299,), (300,))
+
+
 def _segment_single_grid(
     source: nib.Nifti1Image,
     root: Path,
@@ -689,6 +694,10 @@ def _segment_single_grid(
         mapped = _apply_remap(local, None if remaps is None else remaps.get(task_id))
         mask = mapped != 0
         combined[mask] = mapped[mask]
+    if task_ids in _CT_BODY_TASKS:
+        # Upstream cleans the CT body task's components on the model grid before restoration.
+        zooms = nib.Nifti1Image(combined, prepared.affine).header.get_zooms()
+        combined = clean_body(combined, zooms)
     return restore_labels(combined, canonical, source)
 
 
@@ -789,7 +798,9 @@ def _predict_spec_image(
         rough = _predict_spec_image(spec.crop_spec, source, root, networks)
     else:
         assert spec.crop_task_id is not None
-        crop_step = 0.8 if spec.crop_task_id in (297, 298, 300, 852, 853) else 0.5
+        # Upstream tiles the total and total_mr models with step 0.8 and every other task,
+        # including the body crop model, with 0.5.
+        crop_step = 0.8 if spec.crop_task_id in (297, 298, 852, 853) else 0.5
         rough = _segment_single_grid(
             source,
             root,
@@ -1100,12 +1111,11 @@ LIVER_SEGMENTS_SPEC = SubtaskSpec(
     step_fraction=0.5,
     labels=LIVER_SEGMENT_LABELS,
     dataset_labels={570: _expected_labels_from_map(LIVER_SEGMENT_LABELS)},
-    peak_memory_gb=2.48,
+    peak_memory_gb=2.68,
     crop_task_id=298,
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({5}),
-    crop_margin_mm=10.0,
 )
 LIVER_SEGMENTS_MR_SPEC = SubtaskSpec(
     model_id="totalsegmentator-liver-segments-mr",
@@ -1126,7 +1136,6 @@ LIVER_SEGMENTS_MR_SPEC = SubtaskSpec(
     crop_channel_name="MR",
     crop_spacing=3.0,
     crop_roi_ids=frozenset({5}),
-    crop_margin_mm=10.0,
 )
 LIVER_LESIONS_SPEC = SubtaskSpec(
     model_id="totalsegmentator-liver-lesions",
@@ -1142,12 +1151,11 @@ LIVER_LESIONS_SPEC = SubtaskSpec(
     step_fraction=0.5,
     labels={1: "liver_lesions"},
     dataset_labels={591: {"background": 0, "liver_lesion": 1}},
-    peak_memory_gb=2.53,
+    peak_memory_gb=2.72,
     crop_task_id=297,
     crop_channel_name="CT",
     crop_spacing=3.0,
     crop_roi_ids=frozenset({5}),
-    crop_margin_mm=10.0,
 )
 LIVER_LESIONS_MR_SPEC = SubtaskSpec(
     model_id="totalsegmentator-liver-lesions-mr",
@@ -1168,7 +1176,6 @@ LIVER_LESIONS_MR_SPEC = SubtaskSpec(
     crop_channel_name="MR",
     crop_spacing=3.0,
     crop_roi_ids=frozenset({5}),
-    crop_margin_mm=3.0,
 )
 CEREBRAL_BLEED_SPEC = SubtaskSpec(
     model_id="totalsegmentator-cerebral-bleed",
@@ -1189,7 +1196,6 @@ CEREBRAL_BLEED_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({90}),
-    crop_margin_mm=3.0,
 )
 PLEURAL_EFFUSION_SPEC = SubtaskSpec(
     model_id="totalsegmentator-pleural-effusion",
@@ -1212,7 +1218,6 @@ PLEURAL_EFFUSION_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({10, 11, 12, 13, 14}),
-    crop_margin_mm=50.0,
 )
 VERTEBRAE_MR_SPEC = SubtaskSpec(
     model_id="totalsegmentator-vertebrae-mr",
@@ -1252,12 +1257,11 @@ KIDNEY_CYSTS_SPEC = SubtaskSpec(
             "kidney_right": 4,
         }
     },
-    peak_memory_gb=2.37,
+    peak_memory_gb=2.56,
     crop_task_id=298,
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({1, 2, 3, 5, 20}),
-    crop_margin_mm=10.0,
     label_remaps={789: {1: 1, 2: 2}},
 )
 TRUNK_CAVITIES_SPEC = SubtaskSpec(
@@ -1295,7 +1299,6 @@ LUNG_VESSELS_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=3.0,
     crop_roi_ids=frozenset({10, 11, 12, 13, 14}),
-    crop_margin_mm=20.0,
 )
 LUNG_NODULES_SPEC = SubtaskSpec(
     model_id="totalsegmentator-lung-nodules",
@@ -1316,7 +1319,6 @@ LUNG_NODULES_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({10, 11, 12, 13, 14}),
-    crop_margin_mm=10.0,
     default_precision="fast-fp32",
 )
 HEAD_GLANDS_CAVITIES_SPEC = SubtaskSpec(
@@ -1338,7 +1340,6 @@ HEAD_GLANDS_CAVITIES_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({91}),
-    crop_margin_mm=10.0,
 )
 HEAD_MUSCLES_SPEC = SubtaskSpec(
     model_id="totalsegmentator-head-muscles",
@@ -1359,7 +1360,6 @@ HEAD_MUSCLES_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({91}),
-    crop_margin_mm=10.0,
 )
 HEADNECK_BONES_VESSELS_SPEC = SubtaskSpec(
     model_id="totalsegmentator-headneck-bones-vessels",
@@ -1380,7 +1380,6 @@ HEADNECK_BONES_VESSELS_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({40, 43, 46, 50, 73, 74}),
-    crop_margin_mm=40.0,
 )
 HEADNECK_MUSCLES_SPEC = SubtaskSpec(
     model_id="totalsegmentator-headneck-muscles",
@@ -1404,7 +1403,6 @@ HEADNECK_MUSCLES_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({40, 43, 46, 50, 73, 74}),
-    crop_margin_mm=40.0,
     label_remaps={
         778: {i: i for i in range(1, 12)},
         779: {i: i + 11 for i in range(1, 13)},
@@ -1429,7 +1427,6 @@ OCULOMOTOR_MUSCLES_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({91}),
-    crop_margin_mm=20.0,
 )
 CRANIOFACIAL_STRUCTURES_SPEC = SubtaskSpec(
     model_id="totalsegmentator-craniofacial-structures",
@@ -1450,7 +1447,6 @@ CRANIOFACIAL_STRUCTURES_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({91}),
-    crop_margin_mm=20.0,
 )
 ABDOMINAL_MUSCLES_SPEC = SubtaskSpec(
     model_id="totalsegmentator-abdominal-muscles",
@@ -1471,7 +1467,6 @@ ABDOMINAL_MUSCLES_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({1}),
-    crop_margin_mm=5.0,
 )
 VENTRICLE_PARTS_SPEC = SubtaskSpec(
     model_id="totalsegmentator-ventricle-parts",
@@ -1492,7 +1487,6 @@ VENTRICLE_PARTS_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({90}),
-    crop_margin_mm=0.0,
 )
 HIP_IMPLANT_SPEC = SubtaskSpec(
     model_id="totalsegmentator-hip-implant",
@@ -1513,7 +1507,6 @@ HIP_IMPLANT_SPEC = SubtaskSpec(
     crop_channel_name="CT",
     crop_spacing=6.0,
     crop_roi_ids=frozenset({75, 76, 77, 78}),
-    crop_margin_mm=20.0,
 )
 BREASTS_SPEC = SubtaskSpec(
     model_id="totalsegmentator-breasts",
@@ -1585,7 +1578,7 @@ def _body_spec_for_mode(modality: Literal["CT", "MRI"], mode: BodyMode) -> Subta
             task_ids=(tid,),
             configuration="3d_fullres",
             spacing_xyz=spacing,
-            step_fraction=0.5 if mode == "standard" else 0.8,
+            step_fraction=0.5,
             labels=BODY_PART_LABELS,
             dataset_labels={tid: _expected_labels_from_map(BODY_PART_LABELS)},
             peak_memory_gb=2.32,
@@ -1603,7 +1596,7 @@ def _body_spec_for_mode(modality: Literal["CT", "MRI"], mode: BodyMode) -> Subta
         task_ids=(tid,),
         configuration="3d_fullres",
         spacing_xyz=spacing,
-        step_fraction=0.5 if mode == "standard" else 0.8,
+        step_fraction=0.5,
         labels=BODY_PART_LABELS,
         dataset_labels={tid: _expected_labels_from_map(BODY_PART_LABELS)},
         peak_memory_gb=3.18,
