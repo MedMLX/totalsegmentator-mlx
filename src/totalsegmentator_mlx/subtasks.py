@@ -54,6 +54,9 @@ if TYPE_CHECKING:
 
 SUBTASK_SOURCE_PROFILE = "nnunet-v2.8.1-default"
 _SUBTASK_LOCK = RLock()
+type ChannelName = Literal["CT", "MR", "CBCT"]
+type BodyMode = Literal["standard", "fast"]
+_BODY_MODES: tuple[BodyMode, ...] = ("standard", "fast")
 
 MR_LABELS: dict[int, str] = {
     1: "spleen",
@@ -156,6 +159,248 @@ TRUNK_CAVITY_LABELS: dict[int, str] = {
     3: "pericardium",
     4: "mediastinum",
 }
+BODY_PART_LABELS: dict[int, str] = {
+    1: "body_trunc",
+    2: "body_extremities",
+}
+LUNG_VESSEL_LABELS: dict[int, str] = {
+    1: "lung_airways",
+    2: "lung_airways_wall",
+    3: "lung_arteries",
+    4: "lung_veins",
+}
+LUNG_NODULE_LABELS: dict[int, str] = {
+    1: "lung",
+    2: "lung_nodules",
+}
+HEAD_GLANDS_CAVITIES_LABELS: dict[int, str] = {
+    1: "eye_left",
+    2: "eye_right",
+    3: "eye_lens_left",
+    4: "eye_lens_right",
+    5: "optic_nerve_left",
+    6: "optic_nerve_right",
+    7: "parotid_gland_left",
+    8: "parotid_gland_right",
+    9: "submandibular_gland_right",
+    10: "submandibular_gland_left",
+    11: "nasopharynx",
+    12: "oropharynx",
+    13: "hypopharynx",
+    14: "nasal_cavity_right",
+    15: "nasal_cavity_left",
+    16: "auditory_canal_right",
+    17: "auditory_canal_left",
+    18: "soft_palate",
+    19: "hard_palate",
+}
+HEAD_MUSCLES_LABELS: dict[int, str] = {
+    1: "masseter_right",
+    2: "masseter_left",
+    3: "temporalis_right",
+    4: "temporalis_left",
+    5: "lateral_pterygoid_right",
+    6: "lateral_pterygoid_left",
+    7: "medial_pterygoid_right",
+    8: "medial_pterygoid_left",
+    9: "tongue",
+    10: "digastric_right",
+    11: "digastric_left",
+}
+HEADNECK_BONES_VESSELS_LABELS: dict[int, str] = {
+    1: "larynx_air",
+    2: "thyroid_cartilage",
+    3: "hyoid",
+    4: "cricoid_cartilage",
+    5: "zygomatic_arch_right",
+    6: "zygomatic_arch_left",
+    7: "styloid_process_right",
+    8: "styloid_process_left",
+    9: "internal_carotid_artery_right",
+    10: "internal_carotid_artery_left",
+    11: "internal_jugular_vein_right",
+    12: "internal_jugular_vein_left",
+}
+HEADNECK_MUSCLES_LABELS: dict[int, str] = {
+    1: "sternocleidomastoid_right",
+    2: "sternocleidomastoid_left",
+    3: "superior_pharyngeal_constrictor",
+    4: "middle_pharyngeal_constrictor",
+    5: "inferior_pharyngeal_constrictor",
+    6: "trapezius_right",
+    7: "trapezius_left",
+    8: "platysma_right",
+    9: "platysma_left",
+    10: "levator_scapulae_right",
+    11: "levator_scapulae_left",
+    12: "anterior_scalene_right",
+    13: "anterior_scalene_left",
+    14: "middle_scalene_right",
+    15: "middle_scalene_left",
+    16: "posterior_scalene_right",
+    17: "posterior_scalene_left",
+    18: "sterno_thyroid_right",
+    19: "sterno_thyroid_left",
+    20: "thyrohyoid_right",
+    21: "thyrohyoid_left",
+    22: "prevertebral_right",
+    23: "prevertebral_left",
+}
+_HEADNECK_MUSCLES_PART_LABELS: dict[int, dict[int, str]] = {
+    778: {i: HEADNECK_MUSCLES_LABELS[i] for i in range(1, 12)},
+    779: {i - 11: HEADNECK_MUSCLES_LABELS[i] for i in range(12, 24)},
+}
+OCULOMOTOR_MUSCLES_LABELS: dict[int, str] = {
+    1: "skull",
+    2: "eyeball_right",
+    3: "lateral_rectus_muscle_right",
+    4: "superior_oblique_muscle_right",
+    5: "levator_palpebrae_superioris_right",
+    6: "superior_rectus_muscle_right",
+    7: "medial_rectus_muscle_left",
+    8: "inferior_oblique_muscle_right",
+    9: "inferior_rectus_muscle_right",
+    10: "optic_nerve_left",
+    11: "eyeball_left",
+    12: "lateral_rectus_muscle_left",
+    13: "superior_oblique_muscle_left",
+    14: "levator_palpebrae_superioris_left",
+    15: "superior_rectus_muscle_left",
+    16: "medial_rectus_muscle_right",
+    17: "inferior_oblique_muscle_left",
+    18: "inferior_rectus_muscle_left",
+    19: "optic_nerve_right",
+}
+CRANIOFACIAL_STRUCTURES_LABELS: dict[int, str] = {
+    1: "mandible",
+    2: "teeth_lower",
+    3: "skull",
+    4: "head",
+    5: "sinus_maxillary",
+    6: "sinus_frontal",
+    7: "teeth_upper",
+}
+ABDOMINAL_MUSCLES_LABELS: dict[int, str] = {
+    1: "pectoralis_major_right",
+    2: "pectoralis_major_left",
+    3: "rectus_abdominis_right",
+    4: "rectus_abdominis_left",
+    5: "serratus_anterior_right",
+    6: "serratus_anterior_left",
+    7: "latissimus_dorsi_right",
+    8: "latissimus_dorsi_left",
+    9: "trapezius_right",
+    10: "trapezius_left",
+    11: "external_oblique_right",
+    12: "external_oblique_left",
+    13: "internal_oblique_right",
+    14: "internal_oblique_left",
+    15: "erector_spinae_right",
+    16: "erector_spinae_left",
+    17: "transversospinalis_right",
+    18: "transversospinalis_left",
+    19: "psoas_major_right",
+    20: "psoas_major_left",
+    21: "quadratus_lumborum_right",
+    22: "quadratus_lumborum_left",
+}
+VENTRICLE_PARTS_LABELS: dict[int, str] = {
+    1: "ventricle_frontal_horn_left",
+    2: "ventricle_occipital_horn_left",
+    3: "ventricle_body_left",
+    4: "ventricle_temporal_horn_left",
+    5: "ventricle_trigone_left",
+    6: "ventricle_frontal_horn_right",
+    7: "ventricle_occipital_horn_right",
+    8: "ventricle_body_right",
+    9: "ventricle_temporal_horn_right",
+    10: "ventricle_trigone_right",
+    11: "third_ventricle",
+    12: "fourth_ventricle",
+}
+VERTEBRAE_BODY_LABELS: dict[int, str] = {
+    1: "vertebrae_body",
+    2: "intervertebral_discs",
+}
+TEETH_LABELS: dict[int, str] = {
+    1: "lower_jawbone",
+    2: "upper_jawbone",
+    3: "left_inferior_alveolar_canal",
+    4: "right_inferior_alveolar_canal",
+    5: "left_maxillary_sinus",
+    6: "right_maxillary_sinus",
+    7: "pharynx",
+    8: "bridge",
+    9: "crown",
+    10: "implant",
+    11: "upper_right_central_incisor_fdi11",
+    12: "upper_right_lateral_incisor_fdi12",
+    13: "upper_right_canine_fdi13",
+    14: "upper_right_first_premolar_fdi14",
+    15: "upper_right_second_premolar_fdi15",
+    16: "upper_right_first_molar_fdi16",
+    17: "upper_right_second_molar_fdi17",
+    18: "upper_right_third_molar_fdi18",
+    19: "upper_left_central_incisor_fdi21",
+    20: "upper_left_lateral_incisor_fdi22",
+    21: "upper_left_canine_fdi23",
+    22: "upper_left_first_premolar_fdi24",
+    23: "upper_left_second_premolar_fdi25",
+    24: "upper_left_first_molar_fdi26",
+    25: "upper_left_second_molar_fdi27",
+    26: "upper_left_third_molar_fdi28",
+    27: "lower_left_central_incisor_fdi31",
+    28: "lower_left_lateral_incisor_fdi32",
+    29: "lower_left_canine_fdi33",
+    30: "lower_left_first_premolar_fdi34",
+    31: "lower_left_second_premolar_fdi35",
+    32: "lower_left_first_molar_fdi36",
+    33: "lower_left_second_molar_fdi37",
+    34: "lower_left_third_molar_fdi38",
+    35: "lower_right_central_incisor_fdi41",
+    36: "lower_right_lateral_incisor_fdi42",
+    37: "lower_right_canine_fdi43",
+    38: "lower_right_first_premolar_fdi44",
+    39: "lower_right_second_premolar_fdi45",
+    40: "lower_right_first_molar_fdi46",
+    41: "lower_right_second_molar_fdi47",
+    42: "lower_right_third_molar_fdi48",
+    43: "left_mandibular_incisive_canal_fdi103",
+    44: "right_mandibular_incisive_canal_fdi104",
+    45: "lingual_canal",
+    46: "upper_right_central_incisor_pulp_fdi111",
+    47: "upper_right_lateral_incisor_pulp_fdi112",
+    48: "upper_right_canine_pulp_fdi113",
+    49: "upper_right_first_premolar_pulp_fdi114",
+    50: "upper_right_second_premolar_pulp_fdi115",
+    51: "upper_right_first_molar_pulp_fdi116",
+    52: "upper_right_second_molar_pulp_fdi117",
+    53: "upper_right_third_molar_pulp_fdi118",
+    54: "upper_left_central_incisor_pulp_fdi121",
+    55: "upper_left_lateral_incisor_pulp_fdi122",
+    56: "upper_left_canine_pulp_fdi123",
+    57: "upper_left_first_premolar_pulp_fdi124",
+    58: "upper_left_second_premolar_pulp_fdi125",
+    59: "upper_left_first_molar_pulp_fdi126",
+    60: "upper_left_second_molar_pulp_fdi127",
+    61: "upper_left_third_molar_pulp_fdi128",
+    62: "lower_left_central_incisor_pulp_fdi131",
+    63: "lower_left_lateral_incisor_pulp_fdi132",
+    64: "lower_left_canine_pulp_fdi133",
+    65: "lower_left_first_premolar_pulp_fdi134",
+    66: "lower_left_second_premolar_pulp_fdi135",
+    67: "lower_left_first_molar_pulp_fdi136",
+    68: "lower_left_second_molar_pulp_fdi137",
+    69: "lower_left_third_molar_pulp_fdi138",
+    70: "lower_right_central_incisor_pulp_fdi141",
+    71: "lower_right_lateral_incisor_pulp_fdi142",
+    72: "lower_right_canine_pulp_fdi143",
+    73: "lower_right_first_premolar_pulp_fdi144",
+    74: "lower_right_second_premolar_pulp_fdi145",
+    75: "lower_right_first_molar_pulp_fdi146",
+    76: "lower_right_second_molar_pulp_fdi147",
+    77: "lower_right_third_molar_pulp_fdi148",
+}
 
 
 class SubtaskDetails(TypedDict):
@@ -183,7 +428,7 @@ class SubtaskSpec:
     label: str
     summary: str
     modality: Literal["CT", "MRI"]
-    channel_name: Literal["CT", "MR"]
+    channel_name: ChannelName
     example: str
     task_ids: tuple[int, ...]
     configuration: str
@@ -193,11 +438,13 @@ class SubtaskSpec:
     dataset_labels: Mapping[int, Mapping[str, int]]
     peak_memory_gb: float
     crop_task_id: int | None = None
-    crop_channel_name: Literal["CT", "MR"] | None = None
+    crop_channel_name: ChannelName | None = None
     crop_spacing: float = 6.0
     crop_roi_ids: frozenset[int] = frozenset()
     crop_margin_mm: float = 10.0
+    crop_spec: SubtaskSpec | None = None
     label_remaps: Mapping[int, Mapping[int, int]] | None = None
+    default_precision: Precision = PRECISION
 
 
 def _expected_labels_from_map(labels: Mapping[int, str]) -> dict[str, int]:
@@ -308,7 +555,7 @@ def _validate_subtask_folder(
     root: Path,
     task_id: int,
     *,
-    channel_name: Literal["CT", "MR"],
+    channel_name: ChannelName,
     expected_labels: Mapping[str, int] | None,
 ) -> Path:
     folder = model_folder(root, task_id)
@@ -354,7 +601,7 @@ class _SubtaskNetworks:
             raise ModelExecutionError(f"Unsupported inference precision {self._precision!r}")
         if runtime_info().backend != "metal":
             raise ModelExecutionError("TotalSegmentator requires an Apple Metal GPU")
-        profile = SOURCE_PROFILE if task_id in (297, 298) else SUBTASK_SOURCE_PROFILE
+        profile = SOURCE_PROFILE if task_id in (297, 298, 300) else SUBTASK_SOURCE_PROFILE
         key = (folder.resolve(), configuration, step_fraction)
         with _SUBTASK_LOCK:
             predictor = self._loaded.get(key)
@@ -502,17 +749,10 @@ def _check_input_and_targets(
     return load_ct(volume), targets
 
 
-def _run_spec_with_networks(
-    spec: SubtaskSpec,
-    source: nib.Nifti1Image,
-    targets: dict[str, Path],
-    root: Path,
-    revision: str | None,
-    networks: _SubtaskNetworks,
-    *,
-    precision: Precision,
-) -> SubtaskRunResult:
-    if spec.crop_task_id is not None:
+def _validate_spec_folders(spec: SubtaskSpec, root: Path) -> None:
+    if spec.crop_spec is not None:
+        _validate_spec_folders(spec.crop_spec, root)
+    elif spec.crop_task_id is not None:
         crop_ch = spec.crop_channel_name or spec.channel_name
         _validate_subtask_folder(
             root, spec.crop_task_id, channel_name=crop_ch, expected_labels=None
@@ -525,9 +765,16 @@ def _run_spec_with_networks(
             expected_labels=spec.dataset_labels[task_id],
         )
 
+
+def _predict_spec_image(
+    spec: SubtaskSpec,
+    source: nib.Nifti1Image,
+    root: Path,
+    networks: _SubtaskNetworks,
+) -> nib.Nifti1Image:
     preserve_float = _preserve_float_mri(source, spec.modality)
-    if spec.crop_task_id is None:
-        result = _segment_single_grid(
+    if spec.crop_spec is None and spec.crop_task_id is None:
+        return _segment_single_grid(
             source,
             root,
             spec.task_ids,
@@ -538,8 +785,11 @@ def _run_spec_with_networks(
             preserve_float=preserve_float,
             remaps=spec.label_remaps,
         )
+    if spec.crop_spec is not None:
+        rough = _predict_spec_image(spec.crop_spec, source, root, networks)
     else:
-        crop_step = 0.8 if spec.crop_task_id in (297, 298, 852, 853) else 0.5
+        assert spec.crop_task_id is not None
+        crop_step = 0.8 if spec.crop_task_id in (297, 298, 300, 852, 853) else 0.5
         rough = _segment_single_grid(
             source,
             root,
@@ -551,28 +801,38 @@ def _run_spec_with_networks(
             preserve_float=preserve_float,
             remaps=None,
         )
-        mask = localization_mask(np.asanyarray(rough.dataobj), set(spec.crop_roi_ids))
-        if not mask.any():
-            result = nib.Nifti1Image(np.zeros(source.shape, dtype=np.uint8), source.affine)
-        else:
-            cropped, box = _crop_volume(
-                source, mask, spec.crop_margin_mm, preserve_float=preserve_float
-            )
-            part = _segment_single_grid(
-                cropped,
-                root,
-                spec.task_ids,
-                networks,
-                configuration=spec.configuration,
-                spacing_xyz=spec.spacing_xyz,
-                step_fraction=spec.step_fraction,
-                preserve_float=preserve_float,
-                remaps=spec.label_remaps,
-            )
-            full = np.zeros(source.shape, dtype=np.uint8)
-            full[box] = np.asanyarray(part.dataobj)
-            result = source_labels(full, source)
+    mask = localization_mask(np.asanyarray(rough.dataobj), set(spec.crop_roi_ids))
+    if not mask.any():
+        return nib.Nifti1Image(np.zeros(source.shape, dtype=np.uint8), source.affine)
+    cropped, box = _crop_volume(source, mask, spec.crop_margin_mm, preserve_float=preserve_float)
+    part = _segment_single_grid(
+        cropped,
+        root,
+        spec.task_ids,
+        networks,
+        configuration=spec.configuration,
+        spacing_xyz=spec.spacing_xyz,
+        step_fraction=spec.step_fraction,
+        preserve_float=preserve_float,
+        remaps=spec.label_remaps,
+    )
+    full = np.zeros(source.shape, dtype=np.uint8)
+    full[box] = np.asanyarray(part.dataobj)
+    return source_labels(full, source)
 
+
+def _run_spec_with_networks(
+    spec: SubtaskSpec,
+    source: nib.Nifti1Image,
+    targets: dict[str, Path],
+    root: Path,
+    revision: str | None,
+    networks: _SubtaskNetworks,
+    *,
+    precision: Precision,
+) -> SubtaskRunResult:
+    _validate_spec_folders(spec, root)
+    result = _predict_spec_image(spec, source, root, networks)
     return _publish_subtask(
         result,
         targets,
@@ -1016,6 +1276,500 @@ TRUNK_CAVITIES_SPEC = SubtaskSpec(
     dataset_labels={343: _expected_labels_from_map(TRUNK_CAVITY_LABELS)},
     peak_memory_gb=2.26,
 )
+LUNG_VESSELS_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-lung-vessels",
+    task_name="lung_vessels",
+    label="TotalSegmentator lung vessels and airways (CT)",
+    summary="Pulmonary airways, airway walls, arteries and veins on chest CT.",
+    modality="CT",
+    channel_name="CT",
+    example="chest_ct.nii.gz",
+    task_ids=(117,),
+    configuration="3d_fullres",
+    spacing_xyz=(0.703125, 0.703125, 1.0),
+    step_fraction=0.5,
+    labels=LUNG_VESSEL_LABELS,
+    dataset_labels={117: _expected_labels_from_map(LUNG_VESSEL_LABELS)},
+    peak_memory_gb=2.77,
+    crop_task_id=297,
+    crop_channel_name="CT",
+    crop_spacing=3.0,
+    crop_roi_ids=frozenset({10, 11, 12, 13, 14}),
+    crop_margin_mm=20.0,
+)
+LUNG_NODULES_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-lung-nodules",
+    task_name="lung_nodules",
+    label="TotalSegmentator lung nodules (CT)",
+    summary="Lungs and pulmonary nodules on chest CT with automatic lung cropping.",
+    modality="CT",
+    channel_name="CT",
+    example="chest_ct.nii.gz",
+    task_ids=(913,),
+    configuration="3d_fullres",
+    spacing_xyz=(1.5, 1.5, 1.5),
+    step_fraction=0.5,
+    labels=LUNG_NODULE_LABELS,
+    dataset_labels={913: {"background": 0, "lung": 1, "lung_nodule": 2}},
+    peak_memory_gb=3.32,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({10, 11, 12, 13, 14}),
+    crop_margin_mm=10.0,
+    default_precision="fast-fp32",
+)
+HEAD_GLANDS_CAVITIES_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-head-glands-cavities",
+    task_name="head_glands_cavities",
+    label="TotalSegmentator head glands and cavities (CT)",
+    summary="19 head glands, eyes, lenses, optic nerves, pharynx and palate structures on CT.",
+    modality="CT",
+    channel_name="CT",
+    example="head_ct.nii.gz",
+    task_ids=(775,),
+    configuration="3d_fullres_high",
+    spacing_xyz=(0.75, 0.75, 1.0),
+    step_fraction=0.5,
+    labels=HEAD_GLANDS_CAVITIES_LABELS,
+    dataset_labels={775: _expected_labels_from_map(HEAD_GLANDS_CAVITIES_LABELS)},
+    peak_memory_gb=2.49,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({91}),
+    crop_margin_mm=10.0,
+)
+HEAD_MUSCLES_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-head-muscles",
+    task_name="head_muscles",
+    label="TotalSegmentator head muscles (CT)",
+    summary="11 masticatory muscles, tongue and digastric muscles on head CT.",
+    modality="CT",
+    channel_name="CT",
+    example="head_ct.nii.gz",
+    task_ids=(777,),
+    configuration="3d_fullres_high",
+    spacing_xyz=(0.75, 0.75, 1.0),
+    step_fraction=0.5,
+    labels=HEAD_MUSCLES_LABELS,
+    dataset_labels={777: _expected_labels_from_map(HEAD_MUSCLES_LABELS)},
+    peak_memory_gb=2.80,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({91}),
+    crop_margin_mm=10.0,
+)
+HEADNECK_BONES_VESSELS_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-headneck-bones-vessels",
+    task_name="headneck_bones_vessels",
+    label="TotalSegmentator head and neck bones and vessels (CT)",
+    summary="12 laryngeal cartilages, hyoid, carotid arteries and jugular veins on head/neck CT.",
+    modality="CT",
+    channel_name="CT",
+    example="head_neck_ct.nii.gz",
+    task_ids=(776,),
+    configuration="3d_fullres_high",
+    spacing_xyz=(0.75, 0.75, 1.0),
+    step_fraction=0.5,
+    labels=HEADNECK_BONES_VESSELS_LABELS,
+    dataset_labels={776: _expected_labels_from_map(HEADNECK_BONES_VESSELS_LABELS)},
+    peak_memory_gb=2.96,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({40, 43, 46, 50, 73, 74}),
+    crop_margin_mm=40.0,
+)
+HEADNECK_MUSCLES_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-headneck-muscles",
+    task_name="headneck_muscles",
+    label="TotalSegmentator head and neck muscles (CT)",
+    summary="23 neck, scalene, pharyngeal constrictor and prevertebral muscles on CT.",
+    modality="CT",
+    channel_name="CT",
+    example="head_neck_ct.nii.gz",
+    task_ids=(778, 779),
+    configuration="3d_fullres_high",
+    spacing_xyz=(0.75, 0.75, 1.0),
+    step_fraction=0.5,
+    labels=HEADNECK_MUSCLES_LABELS,
+    dataset_labels={
+        778: _expected_labels_from_map(_HEADNECK_MUSCLES_PART_LABELS[778]),
+        779: _expected_labels_from_map(_HEADNECK_MUSCLES_PART_LABELS[779]),
+    },
+    peak_memory_gb=2.96,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({40, 43, 46, 50, 73, 74}),
+    crop_margin_mm=40.0,
+    label_remaps={
+        778: {i: i for i in range(1, 12)},
+        779: {i: i + 11 for i in range(1, 13)},
+    },
+)
+OCULOMOTOR_MUSCLES_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-oculomotor-muscles",
+    task_name="oculomotor_muscles",
+    label="TotalSegmentator oculomotor muscles (CT)",
+    summary="19 orbital extraocular muscles, eyeballs, optic nerves and skull on head CT.",
+    modality="CT",
+    channel_name="CT",
+    example="head_ct.nii.gz",
+    task_ids=(351,),
+    configuration="3d_fullres",
+    spacing_xyz=(0.47251562774181366, 0.47251562774181366, 0.8500002026557922),
+    step_fraction=0.5,
+    labels=OCULOMOTOR_MUSCLES_LABELS,
+    dataset_labels={351: _expected_labels_from_map(OCULOMOTOR_MUSCLES_LABELS)},
+    peak_memory_gb=2.93,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({91}),
+    crop_margin_mm=20.0,
+)
+CRANIOFACIAL_STRUCTURES_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-craniofacial-structures",
+    task_name="craniofacial_structures",
+    label="TotalSegmentator craniofacial structures (CT)",
+    summary="Mandible, skull, maxillary and frontal sinuses and dental arches on CT.",
+    modality="CT",
+    channel_name="CT",
+    example="head_ct.nii.gz",
+    task_ids=(115,),
+    configuration="3d_fullres",
+    spacing_xyz=(0.5, 0.5, 0.5),
+    step_fraction=0.5,
+    labels=CRANIOFACIAL_STRUCTURES_LABELS,
+    dataset_labels={115: _expected_labels_from_map(CRANIOFACIAL_STRUCTURES_LABELS)},
+    peak_memory_gb=2.94,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({91}),
+    crop_margin_mm=20.0,
+)
+ABDOMINAL_MUSCLES_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-abdominal-muscles",
+    task_name="abdominal_muscles",
+    label="TotalSegmentator abdominal muscles (CT)",
+    summary="22 abdominal, paraspinal and thoracic wall muscles on trunk CT.",
+    modality="CT",
+    channel_name="CT",
+    example="abdomen_ct.nii.gz",
+    task_ids=(952,),
+    configuration="3d_fullres_high",
+    spacing_xyz=(0.75, 0.75, 1.0),
+    step_fraction=0.5,
+    labels=ABDOMINAL_MUSCLES_LABELS,
+    dataset_labels={952: _expected_labels_from_map(ABDOMINAL_MUSCLES_LABELS)},
+    peak_memory_gb=3.08,
+    crop_task_id=300,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({1}),
+    crop_margin_mm=5.0,
+)
+VENTRICLE_PARTS_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-ventricle-parts",
+    task_name="ventricle_parts",
+    label="TotalSegmentator cerebral ventricle parts (CT)",
+    summary="12 lateral, third and fourth cerebral ventricle subparts on head CT.",
+    modality="CT",
+    channel_name="CT",
+    example="head_ct.nii.gz",
+    task_ids=(552,),
+    configuration="3d_fullres",
+    spacing_xyz=(0.4384765625, 0.4345703125, 1.0),
+    step_fraction=0.5,
+    labels=VENTRICLE_PARTS_LABELS,
+    dataset_labels={552: _expected_labels_from_map(VENTRICLE_PARTS_LABELS)},
+    peak_memory_gb=3.31,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({90}),
+    crop_margin_mm=0.0,
+)
+HIP_IMPLANT_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-hip-implant",
+    task_name="hip_implant",
+    label="TotalSegmentator hip implant (CT)",
+    summary="Hip implant segmentation on pelvic or trunk CT with automatic femur/hip cropping.",
+    modality="CT",
+    channel_name="CT",
+    example="pelvis_ct.nii.gz",
+    task_ids=(260,),
+    configuration="3d_fullres",
+    spacing_xyz=None,
+    step_fraction=0.5,
+    labels={1: "hip_implant"},
+    dataset_labels={260: {"background": 0, "implant": 1}},
+    peak_memory_gb=3.28,
+    crop_task_id=298,
+    crop_channel_name="CT",
+    crop_spacing=6.0,
+    crop_roi_ids=frozenset({75, 76, 77, 78}),
+    crop_margin_mm=20.0,
+)
+BREASTS_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-breasts",
+    task_name="breasts",
+    label="TotalSegmentator breasts (CT)",
+    summary="Breast tissue segmentation on chest or whole-body CT.",
+    modality="CT",
+    channel_name="CT",
+    example="chest_ct.nii.gz",
+    task_ids=(527,),
+    configuration="3d_fullres",
+    spacing_xyz=(1.5, 1.5, 1.5),
+    step_fraction=0.5,
+    labels={1: "breast"},
+    dataset_labels={527: {"background": 0, "breast": 1}},
+    peak_memory_gb=2.31,
+)
+VERTEBRAE_BODY_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-vertebrae-body",
+    task_name="vertebrae_body",
+    label="TotalSegmentator vertebral bodies and discs (CT)",
+    summary="Vertebral bodies and intervertebral discs on spine or trunk CT.",
+    modality="CT",
+    channel_name="CT",
+    example="spine_ct.nii.gz",
+    task_ids=(305,),
+    configuration="3d_fullres",
+    spacing_xyz=(1.5, 1.5, 1.5),
+    step_fraction=0.5,
+    labels=VERTEBRAE_BODY_LABELS,
+    dataset_labels={305: _expected_labels_from_map(VERTEBRAE_BODY_LABELS)},
+    peak_memory_gb=2.32,
+)
+TEETH_SPEC = SubtaskSpec(
+    model_id="totalsegmentator-teeth",
+    task_name="teeth",
+    label="TotalSegmentator teeth and jaw (CT/CBCT)",
+    summary="77 maxillofacial, individual FDI tooth and dental pulp structures on CT or CBCT.",
+    modality="CT",
+    channel_name="CBCT",
+    example="head_ct.nii.gz",
+    task_ids=(113,),
+    configuration="3d_lowres_high",
+    spacing_xyz=(0.5, 0.5, 0.5),
+    step_fraction=0.5,
+    labels=TEETH_LABELS,
+    dataset_labels={113: _expected_labels_from_map(TEETH_LABELS)},
+    peak_memory_gb=2.79,
+    crop_spec=CRANIOFACIAL_STRUCTURES_SPEC,
+    crop_roi_ids=frozenset({2, 7}),
+    crop_margin_mm=10.0,
+)
+
+
+def _body_spec_for_mode(modality: Literal["CT", "MRI"], mode: BodyMode) -> SubtaskSpec:
+    if mode not in _BODY_MODES:
+        raise InvalidInputError(f"mode must be one of {', '.join(_BODY_MODES)}")
+    if modality == "CT":
+        tid = 299 if mode == "standard" else 300
+        spacing = (1.5, 1.5, 1.5) if mode == "standard" else (6.0, 6.0, 6.0)
+        return SubtaskSpec(
+            model_id="totalsegmentator-body",
+            task_name="body",
+            label="TotalSegmentator body (CT)",
+            summary="Body trunk and extremities on CT (standard 1.5 mm or fast 6 mm).",
+            modality="CT",
+            channel_name="CT",
+            example="ct.nii.gz",
+            task_ids=(tid,),
+            configuration="3d_fullres",
+            spacing_xyz=spacing,
+            step_fraction=0.5 if mode == "standard" else 0.8,
+            labels=BODY_PART_LABELS,
+            dataset_labels={tid: _expected_labels_from_map(BODY_PART_LABELS)},
+            peak_memory_gb=2.32,
+        )
+    tid = 597 if mode == "standard" else 598
+    spacing = (1.5, 1.5, 1.5) if mode == "standard" else (6.0, 6.0, 6.0)
+    return SubtaskSpec(
+        model_id="totalsegmentator-body-mr",
+        task_name="body_mr",
+        label="TotalSegmentator body (MRI)",
+        summary="Body trunk and extremities on MRI (standard 1.5 mm or fast 6 mm).",
+        modality="MRI",
+        channel_name="MR",
+        example="mri.nii.gz",
+        task_ids=(tid,),
+        configuration="3d_fullres",
+        spacing_xyz=spacing,
+        step_fraction=0.5 if mode == "standard" else 0.8,
+        labels=BODY_PART_LABELS,
+        dataset_labels={tid: _expected_labels_from_map(BODY_PART_LABELS)},
+        peak_memory_gb=3.18,
+    )
+
+
+class BodySubtaskModel:
+    """Reusable TotalSegmentator body (CT or MRI) model supporting standard and fast modes."""
+
+    def __init__(
+        self,
+        modality: Literal["CT", "MRI"],
+        *,
+        weights_path: PathLike | None = None,
+        precision: Precision = PRECISION,
+    ) -> None:
+        check_precision(precision)
+        self._modality: Literal["CT", "MRI"] = modality
+        self._precision: Precision = precision
+        self._model_id = "totalsegmentator-body" if modality == "CT" else "totalsegmentator-body-mr"
+        if weights_path is None:
+            import_mlx()
+        self._folder = cached_model_folder(self._model_id, weights_path)
+        self._revision = weights_revision(self._folder)
+        self._networks: _SubtaskNetworks | None = _SubtaskNetworks(retain=True, precision=precision)
+
+    def run(
+        self,
+        *,
+        image_path: PathLike,
+        output_dir: PathLike,
+        mode: BodyMode = "standard",
+        overwrite: bool = False,
+    ) -> SubtaskRunResult:
+        """Segment body trunk and extremities in ``standard`` (1.5 mm) or ``fast`` (6 mm) mode."""
+        networks = self._networks
+        if networks is None:
+            raise RuntimeError(f"{self._model_id} model is closed")
+        spec = _body_spec_for_mode(self._modality, mode)
+        source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
+        _validate_spec_folders(spec, self._folder)
+        result = _predict_spec_image(spec, source, self._folder, networks)
+        return _publish_subtask(
+            result,
+            targets,
+            spec.labels,
+            spec.labels,
+            task_name=spec.task_name,
+            mode=mode,
+            revision=self._revision,
+            precision=self._precision,
+        )
+
+    def close(self) -> None:
+        """Release retained networks and MLX cache."""
+        if self._networks is not None:
+            self._networks.close()
+            self._networks = None
+
+    def __enter__(self) -> BodySubtaskModel:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
+def _run_body_modality(
+    modality: Literal["CT", "MRI"],
+    *,
+    image_path: PathLike,
+    output_dir: PathLike,
+    weights_path: PathLike | None = None,
+    mode: BodyMode = "standard",
+    overwrite: bool = False,
+    precision: Precision = PRECISION,
+) -> SubtaskRunResult:
+    check_precision(precision)
+    spec = _body_spec_for_mode(modality, mode)
+    source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
+    if weights_path is None:
+        import_mlx()
+    folder = cached_model_folder(spec.model_id, weights_path)
+    networks = _SubtaskNetworks(retain=False, precision=precision)
+    try:
+        _validate_spec_folders(spec, folder)
+        result = _predict_spec_image(spec, source, folder, networks)
+        return _publish_subtask(
+            result,
+            targets,
+            spec.labels,
+            spec.labels,
+            task_name=spec.task_name,
+            mode=mode,
+            revision=weights_revision(folder),
+            precision=precision,
+        )
+    finally:
+        networks.close()
+
+
+def run_body(
+    *,
+    image_path: PathLike,
+    output_dir: PathLike,
+    weights_path: PathLike | None = None,
+    mode: BodyMode = "standard",
+    overwrite: bool = False,
+    precision: Precision = PRECISION,
+) -> SubtaskRunResult:
+    """Segment body trunk and extremities in CT with TotalSegmentator ``body``."""
+    return _run_body_modality(
+        "CT",
+        image_path=image_path,
+        output_dir=output_dir,
+        weights_path=weights_path,
+        mode=mode,
+        overwrite=overwrite,
+        precision=precision,
+    )
+
+
+def load_body(
+    *,
+    weights_path: PathLike | None = None,
+    precision: Precision = PRECISION,
+) -> BodySubtaskModel:
+    """Load TotalSegmentator ``body`` once for sequential CT scans."""
+    return BodySubtaskModel("CT", weights_path=weights_path, precision=precision)
+
+
+def run_body_mr(
+    *,
+    image_path: PathLike,
+    output_dir: PathLike,
+    weights_path: PathLike | None = None,
+    mode: BodyMode = "standard",
+    overwrite: bool = False,
+    precision: Precision = PRECISION,
+) -> SubtaskRunResult:
+    """Segment body trunk and extremities in MRI with TotalSegmentator ``body_mr``."""
+    return _run_body_modality(
+        "MRI",
+        image_path=image_path,
+        output_dir=output_dir,
+        weights_path=weights_path,
+        mode=mode,
+        overwrite=overwrite,
+        precision=precision,
+    )
+
+
+def load_body_mr(
+    *,
+    weights_path: PathLike | None = None,
+    precision: Precision = PRECISION,
+) -> BodySubtaskModel:
+    """Load TotalSegmentator ``body_mr`` once for sequential MRI scans."""
+    return BodySubtaskModel("MRI", weights_path=weights_path, precision=precision)
+
+
+BODY_MODEL = _declaration(
+    _body_spec_for_mode("CT", "standard"), run_symbol="run_body", cohort_symbol="load_body"
+)
+BODY_MR_MODEL = _declaration(
+    _body_spec_for_mode("MRI", "standard"), run_symbol="run_body_mr", cohort_symbol="load_body_mr"
+)
 
 
 def _run_spec(
@@ -1047,13 +1801,15 @@ def _make_runner(
     Callable[..., SubtaskRunResult],
     Callable[..., SubtaskModel],
 ]:
+    default_prec = spec.default_precision
+
     def _run(
         *,
         image_path: PathLike,
         output_dir: PathLike,
         weights_path: PathLike | None = None,
         overwrite: bool = False,
-        precision: Precision = PRECISION,
+        precision: Precision = default_prec,
     ) -> SubtaskRunResult:
         return _run_spec(
             spec,
@@ -1067,7 +1823,7 @@ def _make_runner(
     def _load(
         *,
         weights_path: PathLike | None = None,
-        precision: Precision = PRECISION,
+        precision: Precision = default_prec,
     ) -> SubtaskModel:
         return SubtaskModel(spec, weights_path=weights_path, precision=precision)
 
@@ -1085,6 +1841,22 @@ run_pleural_effusion, load_pleural_effusion = _make_runner(PLEURAL_EFFUSION_SPEC
 run_vertebrae_mr, load_vertebrae_mr = _make_runner(VERTEBRAE_MR_SPEC)
 run_kidney_cysts, load_kidney_cysts = _make_runner(KIDNEY_CYSTS_SPEC)
 run_trunk_cavities, load_trunk_cavities = _make_runner(TRUNK_CAVITIES_SPEC)
+run_lung_vessels, load_lung_vessels = _make_runner(LUNG_VESSELS_SPEC)
+run_lung_nodules, load_lung_nodules = _make_runner(LUNG_NODULES_SPEC)
+run_head_glands_cavities, load_head_glands_cavities = _make_runner(HEAD_GLANDS_CAVITIES_SPEC)
+run_head_muscles, load_head_muscles = _make_runner(HEAD_MUSCLES_SPEC)
+run_headneck_bones_vessels, load_headneck_bones_vessels = _make_runner(HEADNECK_BONES_VESSELS_SPEC)
+run_headneck_muscles, load_headneck_muscles = _make_runner(HEADNECK_MUSCLES_SPEC)
+run_oculomotor_muscles, load_oculomotor_muscles = _make_runner(OCULOMOTOR_MUSCLES_SPEC)
+run_craniofacial_structures, load_craniofacial_structures = _make_runner(
+    CRANIOFACIAL_STRUCTURES_SPEC
+)
+run_abdominal_muscles, load_abdominal_muscles = _make_runner(ABDOMINAL_MUSCLES_SPEC)
+run_ventricle_parts, load_ventricle_parts = _make_runner(VENTRICLE_PARTS_SPEC)
+run_hip_implant, load_hip_implant = _make_runner(HIP_IMPLANT_SPEC)
+run_breasts, load_breasts = _make_runner(BREASTS_SPEC)
+run_vertebrae_body, load_vertebrae_body = _make_runner(VERTEBRAE_BODY_SPEC)
+run_teeth, load_teeth = _make_runner(TEETH_SPEC)
 
 LIVER_SEGMENTS_MODEL = _declaration(
     LIVER_SEGMENTS_SPEC, run_symbol="run_liver_segments", cohort_symbol="load_liver_segments"
@@ -1114,4 +1886,58 @@ KIDNEY_CYSTS_MODEL = _declaration(
 )
 TRUNK_CAVITIES_MODEL = _declaration(
     TRUNK_CAVITIES_SPEC, run_symbol="run_trunk_cavities", cohort_symbol="load_trunk_cavities"
+)
+LUNG_VESSELS_MODEL = _declaration(
+    LUNG_VESSELS_SPEC, run_symbol="run_lung_vessels", cohort_symbol="load_lung_vessels"
+)
+LUNG_NODULES_MODEL = _declaration(
+    LUNG_NODULES_SPEC, run_symbol="run_lung_nodules", cohort_symbol="load_lung_nodules"
+)
+HEAD_GLANDS_CAVITIES_MODEL = _declaration(
+    HEAD_GLANDS_CAVITIES_SPEC,
+    run_symbol="run_head_glands_cavities",
+    cohort_symbol="load_head_glands_cavities",
+)
+HEAD_MUSCLES_MODEL = _declaration(
+    HEAD_MUSCLES_SPEC, run_symbol="run_head_muscles", cohort_symbol="load_head_muscles"
+)
+HEADNECK_BONES_VESSELS_MODEL = _declaration(
+    HEADNECK_BONES_VESSELS_SPEC,
+    run_symbol="run_headneck_bones_vessels",
+    cohort_symbol="load_headneck_bones_vessels",
+)
+HEADNECK_MUSCLES_MODEL = _declaration(
+    HEADNECK_MUSCLES_SPEC,
+    run_symbol="run_headneck_muscles",
+    cohort_symbol="load_headneck_muscles",
+)
+OCULOMOTOR_MUSCLES_MODEL = _declaration(
+    OCULOMOTOR_MUSCLES_SPEC,
+    run_symbol="run_oculomotor_muscles",
+    cohort_symbol="load_oculomotor_muscles",
+)
+CRANIOFACIAL_STRUCTURES_MODEL = _declaration(
+    CRANIOFACIAL_STRUCTURES_SPEC,
+    run_symbol="run_craniofacial_structures",
+    cohort_symbol="load_craniofacial_structures",
+)
+ABDOMINAL_MUSCLES_MODEL = _declaration(
+    ABDOMINAL_MUSCLES_SPEC,
+    run_symbol="run_abdominal_muscles",
+    cohort_symbol="load_abdominal_muscles",
+)
+VENTRICLE_PARTS_MODEL = _declaration(
+    VENTRICLE_PARTS_SPEC, run_symbol="run_ventricle_parts", cohort_symbol="load_ventricle_parts"
+)
+HIP_IMPLANT_MODEL = _declaration(
+    HIP_IMPLANT_SPEC, run_symbol="run_hip_implant", cohort_symbol="load_hip_implant"
+)
+BREASTS_MODEL = _declaration(
+    BREASTS_SPEC, run_symbol="run_breasts", cohort_symbol="load_breasts"
+)
+VERTEBRAE_BODY_MODEL = _declaration(
+    VERTEBRAE_BODY_SPEC, run_symbol="run_vertebrae_body", cohort_symbol="load_vertebrae_body"
+)
+TEETH_MODEL = _declaration(
+    TEETH_SPEC, run_symbol="run_teeth", cohort_symbol="load_teeth"
 )

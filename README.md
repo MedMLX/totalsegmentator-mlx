@@ -2,7 +2,7 @@
 
 # TotalSegmentator
 
-Segment 117 CT structures, 50 MRI structures, and nine clinical subtasks with TotalSegmentator v2.
+Segment 117 CT structures, 50 MRI structures, and 25 clinical subtasks with TotalSegmentator v2.
 
 [![PyPI](https://img.shields.io/pypi/v/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
 [![Python](https://img.shields.io/pypi/pyversions/totalsegmentator-mlx)](https://pypi.org/project/totalsegmentator-mlx/)
@@ -37,6 +37,22 @@ Segment 117 CT structures, 50 MRI structures, and nine clinical subtasks with To
 | `totalsegmentator-vertebrae-mr` | 123 MB | 2.44 GB | 320×260×72 abdominal MRI |
 | `totalsegmentator-kidney-cysts` | 190 MB | 2.37 GB | 512×512×99 abdominal CT |
 | `totalsegmentator-trunk-cavities` | 125 MB | 2.26 GB | 512×512×99 abdominal CT |
+| `totalsegmentator-body` | 191 MB | 2.32 GB | 256×256×99 abdominal CT crop |
+| `totalsegmentator-body-mr` | 145 MB | 3.18 GB | 256×256×72 abdominal MRI |
+| `totalsegmentator-lung-vessels` | 190 MB | 2.77 GB | 160×140×120 chest CT crop |
+| `totalsegmentator-lung-nodules` | 476 MB | 3.32 GB | 160×140×120 chest CT crop |
+| `totalsegmentator-head-glands-cavities` | 190 MB | 2.49 GB | 144×144×96 head/neck CT crop |
+| `totalsegmentator-head-muscles` | 190 MB | 2.80 GB | 144×144×96 head/neck CT crop |
+| `totalsegmentator-headneck-bones-vessels` | 190 MB | 2.96 GB | 144×144×96 head/neck CT crop |
+| `totalsegmentator-headneck-muscles` | 313 MB | 2.96 GB | 144×144×96 head/neck CT crop |
+| `totalsegmentator-oculomotor-muscles` | 190 MB | 2.93 GB | 144×144×96 head/neck CT crop |
+| `totalsegmentator-craniofacial-structures` | 190 MB | 2.94 GB | 144×144×96 head/neck CT crop |
+| `totalsegmentator-abdominal-muscles` | 133 MB | 3.08 GB | 256×256×99 abdominal CT crop |
+| `totalsegmentator-ventricle-parts` | 191 MB | 3.31 GB | 144×144×96 head/neck CT crop |
+| `totalsegmentator-hip-implant` | 191 MB | 3.28 GB | 180×160×110 pelvic CT crop |
+| `totalsegmentator-breasts` | 125 MB | 2.31 GB | 160×140×120 chest CT crop |
+| `totalsegmentator-vertebrae-body` | 125 MB | 2.32 GB | 256×256×99 abdominal CT crop |
+| `totalsegmentator-teeth` | 313 MB | 2.79 GB | 144×144×96 head/neck CT crop |
 
 ## Install
 
@@ -111,13 +127,15 @@ single model folder can be passed directly when only that dataset is needed.
 
 ### Subtasks
 
-Ten Apache-2.0 TotalSegmentator v2 subtasks live under `totalsegmentator_mlx.tasks`.
+Twenty-six Apache-2.0 TotalSegmentator v2 subtasks live under `totalsegmentator_mlx.tasks`.
 Each module exposes `run` and `load_model`, and downloads only the folders it needs from
 `MedMLX/totalsegmentator-mlx`.
 
 | MedMLX model | Module | Input | Structures | Folders |
 | :--- | :--- | :--- | :--- | :--- |
 | `totalsegmentator-mr` | `mr` | 3D MRI | 50 whole-body structures (`standard`, `fast`, `coarse`, `classes`, `roi_subset`) | `850`–`853` |
+| `totalsegmentator-body` | `body` | 3D CT (HU) | Body trunk and extremities (`standard` 1.5 mm or `fast` 6 mm) | `299`, `300` |
+| `totalsegmentator-body-mr` | `body_mr` | 3D MRI | Body trunk and extremities (`standard` 1.5 mm or `fast` 6 mm) | `597`, `598` |
 | `totalsegmentator-liver-segments` | `liver_segments` | 3D CT (HU) | 8 Couinaud liver segments (I–VIII) | `570`, `298` |
 | `totalsegmentator-liver-segments-mr` | `liver_segments_mr` | 3D MRI | 8 Couinaud liver segments (I–VIII) | `576`, `852` |
 | `totalsegmentator-liver-lesions` | `liver_lesions` | 3D CT (HU) | Liver lesions | `591`, `297` |
@@ -127,6 +145,20 @@ Each module exposes `run` and `load_model`, and downloads only the folders it ne
 | `totalsegmentator-vertebrae-mr` | `vertebrae_mr` | 3D MRI | 25 vertebrae (C1–L5) and sacrum | `756` |
 | `totalsegmentator-kidney-cysts` | `kidney_cysts` | 3D CT (HU) | Left and right kidney cysts | `789`, `298` |
 | `totalsegmentator-trunk-cavities` | `trunk_cavities` | 3D CT (HU) | Abdominal cavity, thoracic cavity, pericardium, mediastinum | `343` |
+| `totalsegmentator-lung-vessels` | `lung_vessels` | 3D chest CT (HU) | Pulmonary airways, airway walls, arteries, veins | `117`, `297` |
+| `totalsegmentator-lung-nodules` | `lung_nodules` | 3D chest CT (HU) | Lungs and pulmonary nodules (ResEncUNet) | `913`, `298` |
+| `totalsegmentator-head-glands-cavities` | `head_glands_cavities` | 3D head CT (HU) | 19 head glands, eyes, lenses, optic nerves, pharynx, palate | `775`, `298` |
+| `totalsegmentator-head-muscles` | `head_muscles` | 3D head CT (HU) | 11 masticatory, tongue and digastric muscles | `777`, `298` |
+| `totalsegmentator-headneck-bones-vessels` | `headneck_bones_vessels` | 3D head/neck CT (HU) | 12 laryngeal cartilages, hyoid, carotid arteries, jugular veins | `776`, `298` |
+| `totalsegmentator-headneck-muscles` | `headneck_muscles` | 3D head/neck CT (HU) | 23 neck, scalene, pharyngeal constrictor and prevertebral muscles | `778`, `779`, `298` |
+| `totalsegmentator-oculomotor-muscles` | `oculomotor_muscles` | 3D head CT (HU) | 19 orbital extraocular muscles, eyeballs, optic nerves and skull | `351`, `298` |
+| `totalsegmentator-craniofacial-structures` | `craniofacial_structures` | 3D head CT (HU) | Mandible, skull, maxillary and frontal sinuses, dental arches | `115`, `298` |
+| `totalsegmentator-abdominal-muscles` | `abdominal_muscles` | 3D trunk CT (HU) | 22 abdominal, paraspinal and thoracic wall muscles | `952`, `300` |
+| `totalsegmentator-ventricle-parts` | `ventricle_parts` | 3D head CT (HU) | 12 lateral, third and fourth cerebral ventricle subparts | `552`, `298` |
+| `totalsegmentator-hip-implant` | `hip_implant` | 3D pelvic CT (HU) | Hip implant | `260`, `298` |
+| `totalsegmentator-breasts` | `breasts` | 3D chest CT (HU) | Breast tissue | `527` |
+| `totalsegmentator-vertebrae-body` | `vertebrae_body` | 3D spine CT (HU) | Vertebral bodies and intervertebral discs | `305` |
+| `totalsegmentator-teeth` | `teeth` | 3D head CT / CBCT | 77 maxillofacial, individual FDI tooth and dental pulp structures | `113`, `115`, `298` |
 
 ```python
 from totalsegmentator_mlx.tasks import liver_segments, mr
@@ -175,9 +207,11 @@ totalsegmentator-mlx predict --image-path ct.nii.gz --output-dir out
 
 ### Limits
 
-- Supports the `total` CT task (Dataset291–295, 297, 298 and 300 for body cropping) and the
-  ten Apache-2.0 MRI and CT subtasks listed above.
-- Models use fold 0 without mirroring (`3d_fullres`, or `3d_fullres_high` for Dataset591).
+- Supports the `total` CT task (Dataset291–295, 297, 298 and 300 for body cropping) and all
+  26 Apache-2.0 MRI and CT subtasks listed above.
+- Models use fold 0 without mirroring (`3d_fullres`, `3d_fullres_high`, or `3d_lowres_high`
+  for Dataset113). Dataset913 (`lung_nodules`) uses `ResidualEncoderUNet` and defaults to
+  `fast-fp32`.
 - Input and output are NIfTI. License-gated TotalSegmentator tasks and upstream's extra
   export, statistics and training options are unsupported.
 

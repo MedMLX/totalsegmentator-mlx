@@ -8,7 +8,7 @@ import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NoReturn, cast
+from typing import NoReturn, cast
 
 import nibabel as nib
 import nnunet_mlx
@@ -60,7 +60,7 @@ def _write_subtask_folder(
     root: Path,
     task_id: int,
     *,
-    channel_name: Literal["CT", "MR"],
+    channel_name: subtasks.ChannelName,
     labels: dict[str, int],
 ) -> None:
     folder = root / str(task_id)
@@ -289,7 +289,7 @@ def test_task_entry_points_expose_valid_medmlx_declarations() -> None:
         for model_id, target in entry_points.items()
         if model_id != "totalsegmentator"
     }
-    assert len(subtask_entries) == 10
+    assert len(subtask_entries) == 26
 
     for model_id, target in subtask_entries.items():
         mod_name, attr = target.split(":")
@@ -302,3 +302,101 @@ def test_task_entry_points_expose_valid_medmlx_declarations() -> None:
         assert callable(module.load_model)
         assert decl["peak_memory_gb"] > 0
         assert decl["labels"]
+
+
+def test_headneck_muscles_merges_two_parts_and_teeth_runs_two_stage_crop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """headneck_muscles merges 778/779 to 1..23; teeth chains 298 -> 115 -> 113."""
+    root = tmp_path / "weights"
+    _write_subtask_folder(root, 298, channel_name="CT", labels={"background": 0, "skull": 91})
+    _write_subtask_folder(
+        root, 778, channel_name="CT",
+        labels=dict(subtasks.HEADNECK_MUSCLES_SPEC.dataset_labels[778]),
+    )
+    _write_subtask_folder(
+        root, 779, channel_name="CT",
+        labels=dict(subtasks.HEADNECK_MUSCLES_SPEC.dataset_labels[779]),
+    )
+    _write_subtask_folder(
+        root, 115, channel_name="CT",
+        labels=dict(subtasks.CRANIOFACIAL_STRUCTURES_SPEC.dataset_labels[115]),
+    )
+    _write_subtask_folder(
+        root, 113, channel_name="CBCT",
+        labels=dict(subtasks.TEETH_SPEC.dataset_labels[113]),
+    )
+
+    ct = tmp_path / "head.nii.gz"
+    save_nifti(
+        nib.Nifti1Image(np.zeros((8, 8, 8), dtype=np.int16), np.diag([6.0, 6.0, 6.0, 1.0])),
+        ct,
+    )
+    called: list[int] = []
+
+    def predict(task_id: int, image: nib.Nifti1Image) -> NDArray[np.uint8]:
+        called.append(task_id)
+        out = np.zeros(image.shape, dtype=np.uint8)
+        if task_id == 298:
+            out[2:6, 2:6, 2:6] = 91  # skull
+            out[1:3, 1:3, 1:3] = 50  # vertebrae_C1
+        elif task_id == 778:
+            out[:16, :16, :16] = 1
+        elif task_id == 779:
+            out[-16:, -16:, -16:] = 12  # remaps to 23
+        elif task_id == 115:
+            out[16:48, 16:48, 16:48] = 2  # teeth_lower
+        elif task_id == 113:
+            out[:16, :16, :16] = 11  # upper_right_central_incisor_fdi11
+        return out
+
+    _patch_nnunet(monkeypatch, predict)
+
+    hn = subtasks.run_headneck_muscles(
+        image_path=ct, output_dir=tmp_path / "hn_out", weights_path=root
+    )
+    hn_mask = np.asanyarray(load_nifti(hn["outputs"]["mask"]).dataobj, dtype=np.uint8)
+    assert called == [298, 778, 779]
+    assert {1, 23}.issubset(set(np.unique(hn_mask).tolist()))
+
+    called.clear()
+    teeth = subtasks.run_teeth(image_path=ct, output_dir=tmp_path / "teeth_out", weights_path=root)
+    teeth_mask = np.asanyarray(load_nifti(teeth["outputs"]["mask"]).dataobj, dtype=np.uint8)
+    assert called == [298, 115, 113]
+    assert 11 in set(np.unique(teeth_mask).tolist())
+
+
+def test_body_and_body_mr_select_standard_and_fast_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Body subtasks dispatch 299/300 (CT) and 597/598 (MRI) by mode and reject unknown modes."""
+    root = tmp_path / "weights"
+    lbl = {"background": 0, "body_trunc": 1, "body_extremities": 2}
+    for tid, ch in ((299, "CT"), (300, "CT"), (597, "MR"), (598, "MR")):
+        _write_subtask_folder(root, tid, channel_name=cast(subtasks.ChannelName, ch), labels=lbl)
+    scan = tmp_path / "scan.nii.gz"
+    save_nifti(
+        nib.Nifti1Image(np.zeros((8, 8, 8), dtype=np.int16), np.diag([6.0, 6.0, 6.0, 1.0])),
+        scan,
+    )
+    called: list[int] = []
+    _patch_nnunet(
+        monkeypatch,
+        lambda tid, img: (called.append(tid), np.ones(img.shape, dtype=np.uint8))[1],
+    )
+    subtasks.run_body(image_path=scan, output_dir=tmp_path / "b1", weights_path=root)
+    subtasks.run_body(image_path=scan, output_dir=tmp_path / "b2", weights_path=root, mode="fast")
+    subtasks.run_body_mr(image_path=scan, output_dir=tmp_path / "bm1", weights_path=root)
+    subtasks.run_body_mr(
+        image_path=scan, output_dir=tmp_path / "bm2", weights_path=root, mode="fast"
+    )
+    assert called == [299, 300, 597, 598]
+    with pytest.raises(InvalidInputError):
+        subtasks.run_body(
+            image_path=scan,
+            output_dir=tmp_path / "bad",
+            weights_path=root,
+            mode=cast(subtasks.BodyMode, "coarse"),
+        )

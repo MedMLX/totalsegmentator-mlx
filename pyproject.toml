@@ -71,6 +71,22 @@ totalsegmentator-pleural-effusion = "totalsegmentator_mlx.tasks.pleural_effusion
 totalsegmentator-vertebrae-mr = "totalsegmentator_mlx.tasks.vertebrae_mr:MODEL"
 totalsegmentator-kidney-cysts = "totalsegmentator_mlx.tasks.kidney_cysts:MODEL"
 totalsegmentator-trunk-cavities = "totalsegmentator_mlx.tasks.trunk_cavities:MODEL"
+totalsegmentator-body = "totalsegmentator_mlx.tasks.body:MODEL"
+totalsegmentator-body-mr = "totalsegmentator_mlx.tasks.body_mr:MODEL"
+totalsegmentator-lung-vessels = "totalsegmentator_mlx.tasks.lung_vessels:MODEL"
+totalsegmentator-lung-nodules = "totalsegmentator_mlx.tasks.lung_nodules:MODEL"
+totalsegmentator-head-glands-cavities = "totalsegmentator_mlx.tasks.head_glands_cavities:MODEL"
+totalsegmentator-head-muscles = "totalsegmentator_mlx.tasks.head_muscles:MODEL"
+totalsegmentator-headneck-bones-vessels = "totalsegmentator_mlx.tasks.headneck_bones_vessels:MODEL"
+totalsegmentator-headneck-muscles = "totalsegmentator_mlx.tasks.headneck_muscles:MODEL"
+totalsegmentator-oculomotor-muscles = "totalsegmentator_mlx.tasks.oculomotor_muscles:MODEL"
+totalsegmentator-craniofacial-structures = "totalsegmentator_mlx.tasks.craniofacial_structures:MODEL"
+totalsegmentator-abdominal-muscles = "totalsegmentator_mlx.tasks.abdominal_muscles:MODEL"
+totalsegmentator-ventricle-parts = "totalsegmentator_mlx.tasks.ventricle_parts:MODEL"
+totalsegmentator-hip-implant = "totalsegmentator_mlx.tasks.hip_implant:MODEL"
+totalsegmentator-breasts = "totalsegmentator_mlx.tasks.breasts:MODEL"
+totalsegmentator-vertebrae-body = "totalsegmentator_mlx.tasks.vertebrae_body:MODEL"
+totalsegmentator-teeth = "totalsegmentator_mlx.tasks.teeth:MODEL"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/totalsegmentator_mlx"]
