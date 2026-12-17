@@ -1027,11 +1027,12 @@ def _run_mr_with_networks(
     networks: _SubtaskNetworks,
     *,
     mode: Mode,
-    classes: Sequence[str] | None,
-    roi_subset: Sequence[str] | None,
+    roi: dict[int, str] | None,
+    selected: dict[int, str],
+    task_ids: tuple[int, ...],
+    filter_labels: bool,
     precision: Precision,
 ) -> SubtaskRunResult:
-    roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
     spacing = 1.5 if mode == "standard" else (3.0 if mode == "fast" else 6.0)
     part_remaps: dict[int, dict[int, int]] = {
         850: {i: i for i in range(1, 30)},
@@ -1075,7 +1076,7 @@ def _run_mr_with_networks(
             full[box] = np.asanyarray(part.dataobj)
             result = source_labels(full, source)
 
-    if roi is not None or classes is not None:
+    if filter_labels:
         values = np.asanyarray(result.dataobj)
         lookup = np.zeros(256, dtype=np.uint8)
         indices = np.fromiter(selected, dtype=np.uint8, count=len(selected))
@@ -1119,10 +1120,20 @@ class TotalSegmentatorMRModel:
         networks = self._networks
         if networks is None:
             raise RuntimeError("TotalSegmentator MRI model is closed")
+        roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
         source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
         return _run_mr_with_networks(
-            source, targets, self._folder, self._revision, networks,
-            mode=mode, classes=classes, roi_subset=roi_subset, precision=self._precision,
+            source,
+            targets,
+            self._folder,
+            self._revision,
+            networks,
+            mode=mode,
+            roi=roi,
+            selected=selected,
+            task_ids=task_ids,
+            filter_labels=roi is not None or classes is not None,
+            precision=self._precision,
         )
 
     def close(self) -> None:
@@ -1151,6 +1162,7 @@ def run_mr(
 ) -> SubtaskRunResult:
     """Segment 50 whole-body structures in MRI with TotalSegmentator ``total_mr``."""
     check_precision(precision)
+    roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
     if weights_path is None:
         import_mlx()
@@ -1158,8 +1170,17 @@ def run_mr(
     networks = _SubtaskNetworks(retain=False, precision=precision)
     try:
         return _run_mr_with_networks(
-            source, targets, folder, weights_revision(folder), networks,
-            mode=mode, classes=classes, roi_subset=roi_subset, precision=precision,
+            source,
+            targets,
+            folder,
+            weights_revision(folder),
+            networks,
+            mode=mode,
+            roi=roi,
+            selected=selected,
+            task_ids=task_ids,
+            filter_labels=roi is not None or classes is not None,
+            precision=precision,
         )
     finally:
         networks.close()

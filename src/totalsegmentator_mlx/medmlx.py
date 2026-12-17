@@ -192,7 +192,8 @@ def run(
         force_split: Split into three overlapping z slabs even for smaller volumes.
         probabilities: Also write ``probabilities.npz`` (float32 local-label
             probabilities on the model reader's grid) and ``probabilities.pkl`` (its
-            nnU-Net geometry and crop properties). Needs one model and no crop.
+            nnU-Net geometry and crop properties). Needs one model and no crop or
+            ``force_split``.
         overwrite: Replace existing outputs; an output may never be the input or a
             model file.
         precision: ``source-fp32`` (default) follows the pinned PyTorch CPU float32
@@ -204,7 +205,7 @@ def run(
         ``mask`` and, with ``probabilities``, ``probabilities`` and
         ``probability_properties``. The mask artifact is a ``label_map`` on
         ``image_path``'s grid whose labels are the classes the run can write (all
-        117, or the ``classes`` or ``roi_subset`` structures).
+        117, or the ``classes``, ``model_part`` or ``roi_subset`` structures).
 
     Raises:
         InvalidInputError: Invalid options, CT or output paths; checked before weights
@@ -332,12 +333,21 @@ def _case(
     overwrite: bool,
 ) -> tuple[Request, dict[str, Path]]:
     """Check one CT's arguments and output targets without weights or MLX."""
-    from totalsegmentator_mlx.pipeline import check_request
+    from totalsegmentator_mlx.pipeline import load_request, plan_request
 
-    image = input_file("image_path", image_path)
-    request = check_request(
-        image, classes=classes, mode=mode, model_part=model_part, roi_subset=roi_subset,
+    # Validate pure options before touching the filesystem or reading the scan.
+    plan = plan_request(
+        mode=mode, model_part=model_part, classes=classes, roi_subset=roi_subset,
         robust_crop=robust_crop, body_seg=body_seg, force_split=force_split,
+        probabilities=probabilities,
+    )
+    image = input_file("image_path", image_path)
+    request = load_request(
+        image,
+        plan,
+        mode=mode,
+        filter_labels=plan[2] is not None or classes is not None,
+        force_split=force_split,
         probabilities=probabilities,
     )
     targets = output_targets(output_dir, OUTPUT_FILES, overwrite=overwrite, inputs=[image])

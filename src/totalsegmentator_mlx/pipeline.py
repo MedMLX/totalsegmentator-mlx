@@ -194,6 +194,9 @@ def _names(name: str, value: Sequence[str] | None) -> list[str] | None:
     return [str(item) for item in names]
 
 
+type RequestPlan = tuple[tuple[int, ...], int | None, dict[int, str] | None, dict[int, str]]
+
+
 def plan_request(
     *,
     mode: Mode = "standard",
@@ -204,7 +207,7 @@ def plan_request(
     body_seg: bool = False,
     force_split: bool = False,
     probabilities: bool = False,
-) -> tuple[tuple[int, ...], int | None, dict[int, str] | None, dict[int, str]]:
+) -> RequestPlan:
     """Select the networks and output labels using only the requested options."""
     flags = {
         "robust_crop": robust_crop,
@@ -233,14 +236,52 @@ def plan_request(
         raise InvalidInputError(
             "probabilities require one model (fast, coarse or one model_part) and no crop"
         )
-    selected = roi if roi is not None else select_labels(_names("classes", classes))
-    if model_part is not None and classes is not None:
-        missing = set(selected.values()).difference(model_labels(task_ids[0]).values())
-        if missing:
-            raise InvalidInputError(
-                f"model_part={model_part!r} does not predict: {', '.join(sorted(missing))}"
-            )
+    if probabilities and force_split:
+        raise InvalidInputError("probabilities cannot be combined with force_split")
+    class_names = _names("classes", classes)
+    if roi is not None:
+        selected = roi
+    elif model_part is not None:
+        # Restrict support to the selected part's canonical names while keeping global output IDs.
+        part_names = tuple(model_labels(task_ids[0]).values())
+        selected = select_labels(part_names if class_names is None else class_names)
+        if class_names is not None:
+            missing = set(selected.values()).difference(part_names)
+            if missing:
+                raise InvalidInputError(
+                    f"model_part={model_part!r} does not predict: {', '.join(sorted(missing))}"
+                )
+    else:
+        selected = select_labels(class_names)
     return task_ids, crop_task, roi, selected
+
+
+def load_request(
+    image_path: Path,
+    plan: RequestPlan,
+    *,
+    mode: Mode,
+    filter_labels: bool,
+    force_split: bool,
+    probabilities: bool,
+) -> Request:
+    """Read and admit ``image_path`` for an already-planned segmentation request."""
+    if not image_path.name.lower().endswith((".nii", ".nii.gz")):
+        raise InvalidInputError(f"image_path must be a .nii or .nii.gz file: {image_path}")
+    with measure_stage("preprocessing"):
+        image = read_volume(image_path, role="image_path", dtype=None)
+    task_ids, crop_task, roi, selected = plan
+    return Request(
+        image=image,
+        mode=mode,
+        task_ids=task_ids,
+        crop_task=crop_task,
+        roi=roi,
+        selected=selected,
+        filter_labels=filter_labels,
+        force_split=force_split,
+        probabilities=probabilities,
+    )
 
 
 def check_request(
@@ -263,23 +304,16 @@ def check_request(
     Raises:
         InvalidInputError: Invalid options or booleans, or an unreadable or non-NIfTI CT.
     """
-    task_ids, crop_task, roi, selected = plan_request(
+    plan = plan_request(
         mode=mode, model_part=model_part, classes=classes, roi_subset=roi_subset,
         robust_crop=robust_crop, body_seg=body_seg, force_split=force_split,
         probabilities=probabilities,
     )
-    if not image_path.name.lower().endswith((".nii", ".nii.gz")):
-        raise InvalidInputError(f"image_path must be a .nii or .nii.gz file: {image_path}")
-    with measure_stage("preprocessing"):
-        image = read_volume(image_path, role="image_path", dtype=None)
-    return Request(
-        image=image,
+    return load_request(
+        image_path,
+        plan,
         mode=mode,
-        task_ids=task_ids,
-        crop_task=crop_task,
-        roi=roi,
-        selected=selected,
-        filter_labels=roi is not None or classes is not None,
+        filter_labels=plan[2] is not None or classes is not None,
         force_split=force_split,
         probabilities=probabilities,
     )
