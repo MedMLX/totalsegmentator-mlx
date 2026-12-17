@@ -38,7 +38,10 @@ MODEL: ModelDeclaration = {
     "cohort": "totalsegmentator_mlx.medmlx:load_model",
     # Measured MLX peak for standard mode on a 768x768x101 abdominal CT; larger inputs need more.
     "peak_memory_gb": 5.0,
-    "summary": "CT segmentation (standard, fast or coarse; optional ROI/body crop) on Metal.",
+    "summary": (
+        "Whole-body CT segmentation of 117 abdominal, chest, skeletal and pelvic organs "
+        "(standard, fast or coarse; optional ROI/body crop) on Metal."
+    ),
     "labels": {str(number): name for number, name in LABELS.items()},
     "example_arguments": {
         "image_path": "ct.nii.gz",
