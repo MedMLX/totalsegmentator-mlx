@@ -112,7 +112,20 @@ def estimate_peak_bytes(
         return None
     mm = {"fast": 3.0, "coarse": 6.0}.get(str(arguments.get("mode")), 1.5)
     voxels = math.prod(math.ceil(n / mm) for n in extent)
-    return 5_000_000_000 + 4 * math.prod(shape) + 8 * voxels
+    # Dataset 298 peaked below 0.45 GB for coarse liver masks on three CTs.
+    # Retain the standard allowance outside the measured grid and class selection.
+    coarse_only = (
+        arguments.get("mode") == "coarse"
+        and arguments.get("classes") in (["liver"], ("liver",))
+        and voxels <= 530_485
+        and max(extent) <= 505
+        and arguments.get("precision", PRECISION) == PRECISION
+        and not any(arguments.get(key) for key in (
+            "model_part", "roi_subset", "robust_crop", "body_seg", "force_split",
+        ))
+    )
+    network = 650_000_000 if coarse_only else 5_000_000_000
+    return network + 4 * math.prod(shape) + 8 * voxels
 
 
 def validate_arguments(

@@ -466,6 +466,11 @@ def _declaration(
     run_symbol: str,
     cohort_symbol: str,
 ) -> ModelDeclaration:
+    estimator = (
+        "estimate_body_peak_bytes"
+        if spec.model_id in {"totalsegmentator-body", "totalsegmentator-vertebrae-body"}
+        else "estimate_subtask_peak_bytes"
+    )
     return {
         "id": spec.model_id,
         "label": spec.label,
@@ -474,7 +479,7 @@ def _declaration(
         "cohort": f"{__name__}:{cohort_symbol}",
         "input_requirements": [{"images": {"image_path": _image_requirement(spec.modality)}}],
         "validate_arguments": f"{__name__}:validate_arguments",
-        "estimate_peak_bytes": f"{__name__}:estimate_subtask_peak_bytes",
+        "estimate_peak_bytes": f"{__name__}:{estimator}",
         "peak_memory_gb": spec.peak_memory_gb,
         "summary": spec.summary,
         "labels": {str(number): name for number, name in spec.labels.items()},
@@ -949,6 +954,31 @@ def estimate_subtask_peak_bytes(
     if len(shape) != 3 or min(shape) <= 0:
         return None
     return reference_peak_bytes + 8 * math.prod(shape)
+
+
+def estimate_body_peak_bytes(
+    *, arguments: Mapping[str, object], images: Sequence[EstimateImage],
+    device: Mapping[str, object], reference_peak_bytes: int | None = None,
+) -> int | None:
+    """Allow for CT body and vertebral tiles beyond the reference scan."""
+    # Across three full CTs the highest peak less native buffers was 2.54 GB
+    # (rounded up). Keep headroom for tile placement and higher future references.
+    base = estimate_subtask_peak_bytes(
+        arguments=arguments, images=images, device=device,
+        reference_peak_bytes=max(reference_peak_bytes or 0, 2_650_000_000),
+    )
+    if base is None:
+        return None
+    spacing = images[0]["spacing_mm"]
+    if not spacing or len(spacing) != 3:
+        return None
+    extent = [n * mm for n, mm in zip(images[0]["shape"], spacing, strict=True)]
+    if not all(math.isfinite(x) and 0 < x < 2**31 for x in extent):
+        return None
+    # A thick-slice scan can have fewer native voxels but a larger network grid.
+    # Allow for the float32 resampled CT on that grid before any cropping.
+    mm = 6.0 if arguments.get("mode") == "fast" else 1.5
+    return base + 4 * math.prod(math.ceil(x / mm) for x in extent)
 
 
 def estimate_mr_peak_bytes(
