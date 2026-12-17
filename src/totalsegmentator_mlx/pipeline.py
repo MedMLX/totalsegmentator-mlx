@@ -194,8 +194,7 @@ def _names(name: str, value: Sequence[str] | None) -> list[str] | None:
     return [str(item) for item in names]
 
 
-def check_request(
-    image_path: Path,
+def plan_request(
     *,
     mode: Mode = "standard",
     model_part: str | None = None,
@@ -205,15 +204,8 @@ def check_request(
     body_seg: bool = False,
     force_split: bool = False,
     probabilities: bool = False,
-) -> Request:
-    """Check every ``run`` option that needs no model folder, reading and admitting the CT.
-
-    Call this before downloading weights so a bad argument fails without network or
-    model work. Output paths are checked by the caller.
-
-    Raises:
-        InvalidInputError: Invalid options or booleans, or an unreadable or non-NIfTI CT.
-    """
+) -> tuple[tuple[int, ...], int | None, dict[int, str] | None, dict[int, str]]:
+    """Select the networks and output labels using only the requested options."""
     flags = {
         "robust_crop": robust_crop,
         "body_seg": body_seg,
@@ -223,10 +215,6 @@ def check_request(
     for name, flag in flags.items():
         if not isinstance(cast(object, flag), bool):
             raise InvalidInputError(f"{name} must be true or false")
-    if not image_path.name.lower().endswith((".nii", ".nii.gz")):
-        raise InvalidInputError(f"image_path must be a .nii or .nii.gz file: {image_path}")
-    with measure_stage("preprocessing"):
-        image = read_volume(image_path, role="image_path", dtype=None)
     roi_names = _names("roi_subset", roi_subset)
     roi = None if roi_names is None else select_labels(roi_names)
     if roi is not None and (classes is not None or model_part is not None or body_seg):
@@ -252,6 +240,38 @@ def check_request(
             raise InvalidInputError(
                 f"model_part={model_part!r} does not predict: {', '.join(sorted(missing))}"
             )
+    return task_ids, crop_task, roi, selected
+
+
+def check_request(
+    image_path: Path,
+    *,
+    mode: Mode = "standard",
+    model_part: str | None = None,
+    classes: Sequence[str] | None = None,
+    roi_subset: Sequence[str] | None = None,
+    robust_crop: bool = False,
+    body_seg: bool = False,
+    force_split: bool = False,
+    probabilities: bool = False,
+) -> Request:
+    """Check every ``run`` option that needs no model folder, reading and admitting the CT.
+
+    Call this before downloading weights so a bad argument fails without network or
+    model work. Output paths are checked by the caller.
+
+    Raises:
+        InvalidInputError: Invalid options or booleans, or an unreadable or non-NIfTI CT.
+    """
+    task_ids, crop_task, roi, selected = plan_request(
+        mode=mode, model_part=model_part, classes=classes, roi_subset=roi_subset,
+        robust_crop=robust_crop, body_seg=body_seg, force_split=force_split,
+        probabilities=probabilities,
+    )
+    if not image_path.name.lower().endswith((".nii", ".nii.gz")):
+        raise InvalidInputError(f"image_path must be a .nii or .nii.gz file: {image_path}")
+    with measure_stage("preprocessing"):
+        image = read_volume(image_path, role="image_path", dtype=None)
     return Request(
         image=image,
         mode=mode,

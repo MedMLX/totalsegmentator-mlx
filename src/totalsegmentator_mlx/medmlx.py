@@ -5,13 +5,16 @@ Importing this module does not import MLX or the nnunet-mlx engine.
 
 from __future__ import annotations
 
+import math
 import pickle
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 import numpy as np
-from medmlx_core.declarations import ModelDeclaration
+from medmlx_core.declarations import EstimateImage, ModelDeclaration
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
@@ -35,6 +38,8 @@ MODEL: ModelDeclaration = {
     "task": "segmentation",
     "run": "totalsegmentator_mlx.medmlx:run",
     "input_requirements": [{"images": {"image_path": {"modality": "CT", "units": "HU"}}}],
+    "validate_arguments": "totalsegmentator_mlx.medmlx:validate_arguments",
+    "estimate_peak_bytes": "totalsegmentator_mlx.medmlx:estimate_peak_bytes",
     "cohort": "totalsegmentator_mlx.medmlx:load_model",
     # Measured MLX peak for standard mode on a 768x768x101 abdominal CT; larger inputs need more.
     "peak_memory_gb": 5.0,
@@ -48,6 +53,22 @@ MODEL: ModelDeclaration = {
         "output_dir": "totalsegmentator_out",
     },
 }
+
+# A workflow can borrow both images until its next stage has consumed them.
+# Plain runs never retain the arrays. Paths identify exactly which result was published.
+_CAPTURE: ContextVar[dict[Path, nib.Nifti1Image] | None] = ContextVar("volumes", default=None)
+
+
+@contextmanager
+def capture_volumes() -> Generator[dict[Path, nib.Nifti1Image]]:
+    """Share this call's decoded CT and source-grid labels with a worker-local consumer."""
+    images: dict[Path, nib.Nifti1Image] = {}
+    token = _CAPTURE.set(images)
+    try:
+        yield images
+    finally:
+        _CAPTURE.reset(token)
+
 
 # Every role is reserved on each run, so a run never leaves another run's files beside its own.
 OUTPUT_FILES = {
@@ -69,6 +90,45 @@ class Details(TypedDict):
 
 
 type RunResult = _RunResult[Details]
+
+
+def estimate_peak_bytes(
+    *, arguments: Mapping[str, object], images: Sequence[EstimateImage],
+    device: Mapping[str, object],
+) -> int | None:
+    """Project full-field CT allocations for the selected TotalSegmentator grid."""
+    if len(images) != 1 or arguments.get("weights_path") is not None:
+        return None
+    shape, spacing = images[0]["shape"], images[0]["spacing_mm"]
+    if len(shape) != 3 or not spacing or len(spacing) != 3:
+        return None
+    extent = [n * mm for n, mm in zip(shape, spacing, strict=True)]
+    if not all(math.isfinite(x) and 0 < x < 2**31 for x in extent):
+        return None
+    # Standard mode loads one part at a time. Use its measured peak as the
+    # working set, then allow for CT resampling and label restoration. Probability
+    # export retains class maps and has a different allocation profile.
+    if arguments.get("probabilities"):
+        return None
+    mm = {"fast": 3.0, "coarse": 6.0}.get(str(arguments.get("mode")), 1.5)
+    voxels = math.prod(math.ceil(n / mm) for n in extent)
+    return 5_000_000_000 + 4 * math.prod(shape) + 8 * voxels
+
+
+def validate_arguments(
+    *, mode: Mode, model_part: str | None, classes: Sequence[str] | None,
+    roi_subset: Sequence[str] | None, robust_crop: bool, body_seg: bool, force_split: bool,
+    probabilities: bool, precision: Precision, **_: object,
+) -> None:
+    """Check the same crop, task, label and probability constraints as inference."""
+    from totalsegmentator_mlx.pipeline import plan_request
+
+    check_precision(precision)
+    plan_request(
+        mode=mode, model_part=model_part, classes=classes, roi_subset=roi_subset,
+        robust_crop=robust_crop, body_seg=body_seg, force_split=force_split,
+        probabilities=probabilities,
+    )
 
 
 def run(
@@ -285,9 +345,16 @@ def _segment(
 
     check_models(request, folder, list(targets.values()))
     labels, prediction = run_request(request, folder, networks)
-    return publish_result(
+    result = publish_result(
         labels, prediction, targets, request.selected, request.mode, revision, precision,
     )
+    images = _CAPTURE.get()
+    if images is not None:
+        from totalsegmentator_mlx.geometry import load_ct, published_labels
+
+        images[request.image.path.resolve()] = load_ct(request.image)
+        images[targets["mask"].resolve()] = published_labels(labels)
+    return result
 
 
 def publish_result(

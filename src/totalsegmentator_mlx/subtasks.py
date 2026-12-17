@@ -5,6 +5,7 @@ Importing this module does not import MLX or the nnunet-mlx engine.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 
 import nibabel as nib
 import numpy as np
-from medmlx_core.declarations import ImageInput, ModelDeclaration
+from medmlx_core.declarations import EstimateImage, ImageInput, ModelDeclaration
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
@@ -472,6 +473,8 @@ def _declaration(
         "run": f"{__name__}:{run_symbol}",
         "cohort": f"{__name__}:{cohort_symbol}",
         "input_requirements": [{"images": {"image_path": _image_requirement(spec.modality)}}],
+        "validate_arguments": f"{__name__}:validate_arguments",
+        "estimate_peak_bytes": f"{__name__}:estimate_subtask_peak_bytes",
         "peak_memory_gb": spec.peak_memory_gb,
         "summary": spec.summary,
         "labels": {str(number): name for number, name in spec.labels.items()},
@@ -924,6 +927,68 @@ def _mr_task_ids(mode: Mode, roi: Mapping[int, str] | None) -> tuple[int, ...]:
     return tuple(tid for tid in (850, 851) if names & set(_MR_PART_LABELS[tid].values()))
 
 
+def validate_arguments(*, precision: Precision, overwrite: object, **_: object) -> None:
+    """Check the shared subtask options without opening a scan or checkpoint."""
+    check_precision(precision)
+    if type(overwrite) is not bool:
+        raise InvalidInputError("overwrite must be boolean")
+
+
+def estimate_subtask_peak_bytes(
+    *, arguments: Mapping[str, object], images: Sequence[EstimateImage],
+    device: Mapping[str, object], reference_peak_bytes: int | None = None,
+) -> int | None:
+    """Reserve native-grid image and restoration buffers above each task's measured peak.
+
+    The crop is unknown before segmentation. The measured peak covers the network
+    working set and this allowance uses the whole field of view.
+    """
+    if not reference_peak_bytes or len(images) != 1 or arguments.get("weights_path") is not None:
+        return None
+    shape = images[0]["shape"]
+    if len(shape) != 3 or min(shape) <= 0:
+        return None
+    return reference_peak_bytes + 8 * math.prod(shape)
+
+
+def estimate_mr_peak_bytes(
+    *, arguments: Mapping[str, object], images: Sequence[EstimateImage],
+    device: Mapping[str, object],
+) -> int | None:
+    """Allow for full-grid MRI resampling and label restoration before any crop."""
+    if len(images) != 1 or arguments.get("weights_path") is not None:
+        return None
+    shape, spacing = images[0]["shape"], images[0]["spacing_mm"]
+    if len(shape) != 3 or not spacing or len(spacing) != 3:
+        return None
+    extent = [n * mm for n, mm in zip(shape, spacing, strict=True)]
+    if not all(math.isfinite(x) and 0 < x < 2**31 for x in extent):
+        return None
+    mm = {"fast": 3.0, "coarse": 6.0}.get(str(arguments.get("mode")), 1.5)
+    voxels = math.prod(math.ceil(n / mm) for n in extent)
+    return 2_460_000_000 + 4 * math.prod(shape) + 8 * voxels
+
+
+def validate_mr_arguments(
+    *, mode: Mode, classes: Sequence[str] | None, roi_subset: Sequence[str] | None,
+    precision: Precision, **_: object,
+) -> None:
+    """Verify MRI label selection and resolution before inference."""
+    check_precision(precision)
+    _mr_options(mode, classes, roi_subset)
+
+
+def _mr_options(
+    mode: Mode, classes: Sequence[str] | None, roi_subset: Sequence[str] | None,
+) -> tuple[dict[int, str] | None, dict[int, str], tuple[int, ...]]:
+    if roi_subset is not None and classes is not None:
+        raise InvalidInputError("roi_subset cannot be combined with classes")
+    roi = None if roi_subset is None else _select_mr_labels(roi_subset)
+    selected = roi if roi is not None else _select_mr_labels(classes)
+    task_ids = _mr_task_ids(mode, roi)
+    return roi, selected, task_ids
+
+
 def _run_mr_with_networks(
     source: nib.Nifti1Image,
     targets: dict[str, Path],
@@ -936,11 +1001,7 @@ def _run_mr_with_networks(
     roi_subset: Sequence[str] | None,
     precision: Precision,
 ) -> SubtaskRunResult:
-    if roi_subset is not None and classes is not None:
-        raise InvalidInputError("roi_subset cannot be combined with classes")
-    roi = None if roi_subset is None else _select_mr_labels(roi_subset)
-    selected = roi if roi is not None else _select_mr_labels(classes)
-    task_ids = _mr_task_ids(mode, roi)
+    roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
     spacing = 1.5 if mode == "standard" else (3.0 if mode == "fast" else 6.0)
     part_remaps: dict[int, dict[int, int]] = {
         850: {i: i for i in range(1, 30)},
@@ -1090,6 +1151,8 @@ MR_MODEL: ModelDeclaration = {
     "run": f"{__name__}:run_mr",
     "cohort": f"{__name__}:load_mr",
     "input_requirements": [{"images": {"image_path": {"modality": "MRI"}}}],
+    "validate_arguments": f"{__name__}:validate_mr_arguments",
+    "estimate_peak_bytes": "totalsegmentator_mlx.subtasks:estimate_mr_peak_bytes",
     "peak_memory_gb": 2.46,
     "summary": "50 whole-body anatomical structures in MRI (standard, fast or coarse) on Metal.",
     "labels": {str(number): name for number, name in MR_LABELS.items()},

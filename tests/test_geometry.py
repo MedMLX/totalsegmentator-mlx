@@ -16,7 +16,7 @@ from nifti_io import load_nifti
 from numpy.typing import NDArray
 
 from totalsegmentator_mlx import resampling, run
-from totalsegmentator_mlx.geometry import join_slabs, resample_ct, split_ct
+from totalsegmentator_mlx.geometry import join_slabs, published_labels, resample_ct, split_ct
 from totalsegmentator_mlx.imageio import save_nifti
 from totalsegmentator_mlx.models import Precision
 from totalsegmentator_mlx.resampling import linear_zoom, nearest_labels
@@ -349,3 +349,18 @@ def test_forced_split_export_preserves_source_geometry(
         np.testing.assert_array_equal(
             mask.affine, physical.astype(np.float32).astype(np.float64), strict=True
         )
+
+def test_captured_labels_share_voxels_but_match_serialized_affine(tmp_path: Path) -> None:
+    """Decimal origins exercise the float64 to NIfTI-1 header conversion."""
+    affine = np.diag([-1.31254, 1.25478, 2.823, 1.0])
+    affine[:3, 3] = (217.524689, -311.732415, 124.65729)
+    raw = np.ones((7, 9, 5), dtype=np.uint8)
+    labels = nib.Nifti1Image(raw, affine)
+    output = tmp_path / "mask.nii.gz"
+    save_nifti(labels, output)
+    captured = published_labels(labels)
+    saved = load_nifti(output)
+    assert saved.affine is not None and captured.affine is not None
+    assert not np.array_equal(affine, saved.affine)
+    assert np.array_equal(captured.affine, saved.affine)
+    assert np.shares_memory(raw, np.asanyarray(captured.dataobj))
