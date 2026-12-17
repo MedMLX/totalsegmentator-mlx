@@ -46,6 +46,7 @@ def test_model_admission_fails_before_input(
         "unknown_mode",
         "unknown_precision",
         "string_boolean",
+        "wrong_part",
         "existing_output",
         "before_download",
     ],
@@ -79,6 +80,11 @@ def test_segment_rejects_bad_arguments(
         precision = "fast-bf16"
     elif problem == "string_boolean":
         overwrite = cast(bool, "false")
+    elif problem == "wrong_part":
+        with pytest.raises(InvalidInputError, match=r"ribs.*liver"):
+            run(image_path=image, output_dir=output, model_part="ribs",
+                classes=["rib_left_1", "liver"])
+        return
     elif problem == "existing_output":
         output.mkdir()
         (output / "mask.nii.gz").write_bytes(b"previous")

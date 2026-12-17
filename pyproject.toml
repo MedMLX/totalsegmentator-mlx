@@ -42,7 +42,7 @@ dependencies = [
   "nnunet-mlx>=0.12.0,<0.13",
   "nibabel>=5.3,<6",
   "numpy>=2.0,<3",
-  "scipy==1.18.1",
+  "scipy>=1.18.1,<2",
 ]
 
 [project.urls]

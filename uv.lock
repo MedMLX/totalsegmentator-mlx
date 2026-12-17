@@ -693,7 +693,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'", specifier = "==1.1.414" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4,<10" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.13,<1" },
-    { name = "scipy", specifier = "==1.18.1" },
+    { name = "scipy", specifier = ">=1.18.1,<2" },
 ]
 provides-extras = ["dev"]
 

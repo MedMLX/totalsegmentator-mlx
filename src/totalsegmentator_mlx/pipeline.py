@@ -38,6 +38,7 @@ from totalsegmentator_mlx.models import (
     TASK_SPACING,
     Mode,
     model_folder,
+    model_labels,
     select_labels,
     select_models,
     validate_models,
@@ -245,6 +246,12 @@ def check_request(
             "probabilities require one model (fast, coarse or one model_part) and no crop"
         )
     selected = roi if roi is not None else select_labels(_names("classes", classes))
+    if model_part is not None and classes is not None:
+        missing = set(selected.values()).difference(model_labels(task_ids[0]).values())
+        if missing:
+            raise InvalidInputError(
+                f"model_part={model_part!r} does not predict: {', '.join(sorted(missing))}"
+            )
     return Request(
         image=image,
         mode=mode,
