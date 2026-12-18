@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 import numpy as np
-from medmlx_core.declarations import EstimateImage, ModelDeclaration
+from medmlx_core.declarations import EstimateImage, ModelDeclaration, physical_extent_mm
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
@@ -105,11 +105,9 @@ def estimate_peak_bytes(
     """Project full-field CT allocations for the selected TotalSegmentator grid."""
     if len(images) != 1 or arguments.get("weights_path") is not None:
         return None
-    shape, spacing = images[0]["shape"], images[0]["spacing_mm"]
-    if len(shape) != 3 or not spacing or len(spacing) != 3:
-        return None
-    extent = [n * mm for n, mm in zip(shape, spacing, strict=True)]
-    if not all(math.isfinite(x) and 0 < x < 2**31 for x in extent):
+    shape = images[0]["shape"]
+    extent = physical_extent_mm(images[0])
+    if extent is None:
         return None
     # Standard mode loads one part at a time. Use its measured peak as the
     # working set, then allow for CT resampling and label restoration. Probability

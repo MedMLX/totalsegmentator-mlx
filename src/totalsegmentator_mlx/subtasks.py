@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 
 import nibabel as nib
 import numpy as np
-from medmlx_core.declarations import EstimateImage, ImageInput, ModelDeclaration
+from medmlx_core.declarations import EstimateImage, ImageInput, ModelDeclaration, physical_extent_mm
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
@@ -969,11 +969,8 @@ def estimate_body_peak_bytes(
     )
     if base is None:
         return None
-    spacing = images[0]["spacing_mm"]
-    if not spacing or len(spacing) != 3:
-        return None
-    extent = [n * mm for n, mm in zip(images[0]["shape"], spacing, strict=True)]
-    if not all(math.isfinite(x) and 0 < x < 2**31 for x in extent):
+    extent = physical_extent_mm(images[0])
+    if extent is None:
         return None
     # A thick-slice scan can have fewer native voxels but a larger network grid.
     # Allow for the float32 resampled CT on that grid before any cropping.
@@ -988,11 +985,9 @@ def estimate_mr_peak_bytes(
     """Allow for full-grid MRI resampling and label restoration before any crop."""
     if len(images) != 1 or arguments.get("weights_path") is not None:
         return None
-    shape, spacing = images[0]["shape"], images[0]["spacing_mm"]
-    if len(shape) != 3 or not spacing or len(spacing) != 3:
-        return None
-    extent = [n * mm for n, mm in zip(shape, spacing, strict=True)]
-    if not all(math.isfinite(x) and 0 < x < 2**31 for x in extent):
+    shape = images[0]["shape"]
+    extent = physical_extent_mm(images[0])
+    if extent is None:
         return None
     mm = {"fast": 3.0, "coarse": 6.0}.get(str(arguments.get("mode")), 1.5)
     voxels = math.prod(math.ceil(n / mm) for n in extent)
