@@ -104,6 +104,19 @@ def _infer_parts(
     return combined, prediction
 
 
+def _from_first_kept_part(task_ids: tuple[int, ...], kept: dict[int, str]) -> tuple[int, ...]:
+    """Drop leading parts that predict none of the labels a class filter keeps.
+
+    Later parts overwrite earlier nonzero labels and the filter zeroes every label
+    outside ``kept``, so such a part cannot change the filtered result.
+    """
+    names = set(kept.values())
+    for index, task_id in enumerate(task_ids):
+        if names.intersection(model_labels(task_id).values()):
+            return task_ids[index:]
+    return task_ids
+
+
 def _segment_grid(
     source: nib.Nifti1Image,
     root: Path,
@@ -112,16 +125,20 @@ def _segment_grid(
     *,
     force_split: bool,
     probabilities: bool,
+    kept: dict[int, str] | None = None,
 ) -> tuple[nib.Nifti1Image, NiftiPrediction | None]:
     """Run models sharing one spacing and restore uint8 labels to the source grid.
 
     The CT is reoriented to RAS, resampled to the models' isotropic grid,
     split into slabs when required, merged in model order and restored with
-    nearest-neighbor labels to the source shape, affine and header.
+    nearest-neighbor labels to the source shape, affine and header. When a class
+    filter keeps only ``kept``, leading parts that predict none of those labels are
+    skipped; the slab split still follows the full ``task_ids``.
     """
     _log.info("Preparing CT")
     canonical = canonical_ct(source)
-    first_task = task_ids[0]
+    run_ids = task_ids if kept is None else _from_first_kept_part(task_ids, kept)
+    first_task = run_ids[0]
     spacing = TASK_SPACING[first_task]
 
     @measure_stage("preprocessing")
@@ -148,7 +165,7 @@ def _segment_grid(
         preparation = nullcontext(prepare())
     with preparation as (prepared, slabs):
         combined, prediction = _infer_parts(
-            slabs, root, task_ids, networks, probabilities=probabilities
+            slabs, root, run_ids, networks, probabilities=probabilities
         )
     labels = join_slabs(combined, prepared.shape)
     if task_ids == (BODY_MODEL,):
@@ -377,6 +394,7 @@ def run_request(
         ModelExecutionError: Metal is unavailable or a restored grid or label map is invalid.
     """
     task_ids, crop_task, roi = request.task_ids, request.crop_task, request.roi
+    kept = request.selected if request.filter_labels else None
     source = load_ct(request.image)
     prediction: NiftiPrediction | None = None
     if crop_task is None:
@@ -387,6 +405,7 @@ def run_request(
             networks,
             force_split=request.force_split,
             probabilities=request.probabilities,
+            kept=kept,
         )
     else:
         _log.info("Localizing body" if roi is None else "Localizing ROI subset")
@@ -407,6 +426,7 @@ def run_request(
                 networks,
                 force_split=request.force_split,
                 probabilities=False,
+                kept=kept,
             )
             labels = np.zeros(source.shape, dtype=np.uint8)
             labels[box] = np.asanyarray(part.dataobj)

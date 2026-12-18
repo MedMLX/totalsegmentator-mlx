@@ -646,3 +646,48 @@ def test_model_part_plans_and_publishes_part_global_labels(
     assert {entry["value"]: entry["name"] for entry in drop_labels} == {
         second_rib_global: second_rib_name
     }
+
+
+
+@pytest.mark.parametrize(
+    ("classes", "loaded", "kept"),
+    [
+        (["rib_left_1"], [295], True),
+        (["heart", "gluteus_maximus_left"], [293, 294, 295], False),
+        (["spleen", "rib_left_1"], [291, 292, 293, 294, 295], True),
+    ],
+)
+def test_class_filter_skips_only_leading_parts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    classes: list[str],
+    loaded: list[int],
+    kept: bool,
+) -> None:
+    """Run every part after the first kept label, since later parts can overwrite it."""
+    weights_root = tmp_path / "weights"
+    for task_id in (291, 292, 293, 294, 295):
+        _write_part_model(weights_root, task_id)
+    ct_path = tmp_path / "ct.nii.gz"
+    save_nifti(
+        nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.int16), np.diag([1.5] * 3 + [1.0])),
+        ct_path,
+    )
+    calls: list[int] = []
+
+    def stub_load(
+        _folder: Path, task_id: int, *, precision: Precision = "source-fp32"
+    ) -> _StubPredictor:
+        calls.append(task_id)
+        return _StubPredictor()
+
+    monkeypatch.setattr(engine, "load_predictor", stub_load)
+    result = run(
+        image_path=ct_path, output_dir=tmp_path / "out", weights_path=weights_root,
+        mode="standard", classes=classes,
+    )
+    assert calls == loaded
+    # Every stub predicts its first local label; the ribs part writes last.
+    rib = next(number for number, name in LABELS.items() if name == "rib_left_1")
+    mask = np.asanyarray(load_nifti(result["outputs"]["mask"]).dataobj, dtype=np.uint8)
+    assert np.all(mask == (rib if kept else 0))

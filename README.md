@@ -83,7 +83,7 @@ downloads them ahead of time. For local weights, pass the downloaded bundle fold
 | `output_dir` | Directory for `mask.nii.gz` (and the probability files) |
 | `weights_path` | Optional root of the model folders below |
 | `mode` | `standard` (default, five 1.5 mm parts), `fast` (3 mm model, upstream `--fast`) or `coarse` (6 mm model, upstream `--fastest`) |
-| `classes` | Structure names to keep after inference; label IDs stay global |
+| `classes` | Structure names to keep after inference; label IDs stay global. Standard mode skips the parts before the first one that predicts any of them |
 | `model_part` | One standard part: `organs`, `vertebrae`, `cardiac`, `muscles` or `ribs` |
 | `roi_subset` | Locate these structures, crop to them plus 20 mm and drop other labels |
 | `robust_crop` | Locate `roi_subset` with the 3 mm model instead of the 6 mm one |
