@@ -3,12 +3,12 @@
 from medmlx_core.declarations import ModelDeclaration
 
 from totalsegmentator_mlx.subtasks import (
-    TEETH_MODEL,
+    TEETH_SPEC,
     load_teeth,
     run_teeth,
-    task_declaration,
+    subtask_declaration,
 )
 
-MODEL: ModelDeclaration = task_declaration(TEETH_MODEL, __name__)
+MODEL: ModelDeclaration = subtask_declaration(TEETH_SPEC, __name__)
 run = run_teeth
 load_model = load_teeth

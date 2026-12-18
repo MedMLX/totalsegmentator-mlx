@@ -3,12 +3,12 @@
 from medmlx_core.declarations import ModelDeclaration
 
 from totalsegmentator_mlx.subtasks import (
-    HIP_IMPLANT_MODEL,
+    HIP_IMPLANT_SPEC,
     load_hip_implant,
     run_hip_implant,
-    task_declaration,
+    subtask_declaration,
 )
 
-MODEL: ModelDeclaration = task_declaration(HIP_IMPLANT_MODEL, __name__)
+MODEL: ModelDeclaration = subtask_declaration(HIP_IMPLANT_SPEC, __name__)
 run = run_hip_implant
 load_model = load_hip_implant

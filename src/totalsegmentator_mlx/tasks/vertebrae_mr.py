@@ -3,12 +3,12 @@
 from medmlx_core.declarations import ModelDeclaration
 
 from totalsegmentator_mlx.subtasks import (
-    VERTEBRAE_MR_MODEL,
+    VERTEBRAE_MR_SPEC,
     load_vertebrae_mr,
     run_vertebrae_mr,
-    task_declaration,
+    subtask_declaration,
 )
 
-MODEL: ModelDeclaration = task_declaration(VERTEBRAE_MR_MODEL, __name__)
+MODEL: ModelDeclaration = subtask_declaration(VERTEBRAE_MR_SPEC, __name__)
 run = run_vertebrae_mr
 load_model = load_vertebrae_mr

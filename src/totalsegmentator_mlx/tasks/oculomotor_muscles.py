@@ -3,12 +3,12 @@
 from medmlx_core.declarations import ModelDeclaration
 
 from totalsegmentator_mlx.subtasks import (
-    OCULOMOTOR_MUSCLES_MODEL,
+    OCULOMOTOR_MUSCLES_SPEC,
     load_oculomotor_muscles,
     run_oculomotor_muscles,
-    task_declaration,
+    subtask_declaration,
 )
 
-MODEL: ModelDeclaration = task_declaration(OCULOMOTOR_MUSCLES_MODEL, __name__)
+MODEL: ModelDeclaration = subtask_declaration(OCULOMOTOR_MUSCLES_SPEC, __name__)
 run = run_oculomotor_muscles
 load_model = load_oculomotor_muscles

@@ -3,12 +3,12 @@
 from medmlx_core.declarations import ModelDeclaration
 
 from totalsegmentator_mlx.subtasks import (
-    LUNG_NODULES_MODEL,
+    LUNG_NODULES_SPEC,
     load_lung_nodules,
     run_lung_nodules,
-    task_declaration,
+    subtask_declaration,
 )
 
-MODEL: ModelDeclaration = task_declaration(LUNG_NODULES_MODEL, __name__)
+MODEL: ModelDeclaration = subtask_declaration(LUNG_NODULES_SPEC, __name__)
 run = run_lung_nodules
 load_model = load_lung_nodules

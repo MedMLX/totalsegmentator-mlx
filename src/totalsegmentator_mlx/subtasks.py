@@ -460,12 +460,14 @@ def _image_requirement(modality: Literal["CT", "MRI"]) -> ImageInput:
     return {"modality": "MRI"}
 
 
-def _declaration(
+def subtask_declaration(
     spec: SubtaskSpec,
+    module_name: str,
     *,
-    run_symbol: str,
-    cohort_symbol: str,
+    run_symbol: str = "run",
+    cohort_symbol: str = "load_model",
 ) -> ModelDeclaration:
+    """Build a MedMLX registration from the subtask spec and its entry-point module."""
     estimator = (
         "estimate_body_peak_bytes"
         if spec.model_id in {"totalsegmentator-body", "totalsegmentator-vertebrae-body"}
@@ -475,8 +477,8 @@ def _declaration(
         "id": spec.model_id,
         "label": spec.label,
         "task": "segmentation",
-        "run": f"{__name__}:{run_symbol}",
-        "cohort": f"{__name__}:{cohort_symbol}",
+        "run": f"{module_name}:{run_symbol}",
+        "cohort": f"{module_name}:{cohort_symbol}",
         "input_requirements": [{"images": {"image_path": _image_requirement(spec.modality)}}],
         "validate_arguments": f"{__name__}:validate_arguments",
         "estimate_peak_bytes": f"{__name__}:{estimator}",
@@ -1866,11 +1868,17 @@ def load_body_mr(
     return BodySubtaskModel("MRI", weights_path=weights_path, precision=precision)
 
 
-BODY_MODEL = _declaration(
-    _body_spec_for_mode("CT", "standard"), run_symbol="run_body", cohort_symbol="load_body"
+BODY_MODEL = subtask_declaration(
+    _body_spec_for_mode("CT", "standard"),
+    __name__,
+    run_symbol="run_body",
+    cohort_symbol="load_body",
 )
-BODY_MR_MODEL = _declaration(
-    _body_spec_for_mode("MRI", "standard"), run_symbol="run_body_mr", cohort_symbol="load_body_mr"
+BODY_MR_MODEL = subtask_declaration(
+    _body_spec_for_mode("MRI", "standard"),
+    __name__,
+    run_symbol="run_body_mr",
+    cohort_symbol="load_body_mr",
 )
 
 
@@ -1959,87 +1967,3 @@ run_hip_implant, load_hip_implant = _make_runner(HIP_IMPLANT_SPEC)
 run_breasts, load_breasts = _make_runner(BREASTS_SPEC)
 run_vertebrae_body, load_vertebrae_body = _make_runner(VERTEBRAE_BODY_SPEC)
 run_teeth, load_teeth = _make_runner(TEETH_SPEC)
-
-LIVER_SEGMENTS_MODEL = _declaration(
-    LIVER_SEGMENTS_SPEC, run_symbol="run_liver_segments", cohort_symbol="load_liver_segments"
-)
-LIVER_SEGMENTS_MR_MODEL = _declaration(
-    LIVER_SEGMENTS_MR_SPEC,
-    run_symbol="run_liver_segments_mr",
-    cohort_symbol="load_liver_segments_mr",
-)
-LIVER_LESIONS_MODEL = _declaration(
-    LIVER_LESIONS_SPEC, run_symbol="run_liver_lesions", cohort_symbol="load_liver_lesions"
-)
-LIVER_LESIONS_MR_MODEL = _declaration(
-    LIVER_LESIONS_MR_SPEC, run_symbol="run_liver_lesions_mr", cohort_symbol="load_liver_lesions_mr"
-)
-CEREBRAL_BLEED_MODEL = _declaration(
-    CEREBRAL_BLEED_SPEC, run_symbol="run_cerebral_bleed", cohort_symbol="load_cerebral_bleed"
-)
-PLEURAL_EFFUSION_MODEL = _declaration(
-    PLEURAL_EFFUSION_SPEC, run_symbol="run_pleural_effusion", cohort_symbol="load_pleural_effusion"
-)
-VERTEBRAE_MR_MODEL = _declaration(
-    VERTEBRAE_MR_SPEC, run_symbol="run_vertebrae_mr", cohort_symbol="load_vertebrae_mr"
-)
-KIDNEY_CYSTS_MODEL = _declaration(
-    KIDNEY_CYSTS_SPEC, run_symbol="run_kidney_cysts", cohort_symbol="load_kidney_cysts"
-)
-TRUNK_CAVITIES_MODEL = _declaration(
-    TRUNK_CAVITIES_SPEC, run_symbol="run_trunk_cavities", cohort_symbol="load_trunk_cavities"
-)
-LUNG_VESSELS_MODEL = _declaration(
-    LUNG_VESSELS_SPEC, run_symbol="run_lung_vessels", cohort_symbol="load_lung_vessels"
-)
-LUNG_NODULES_MODEL = _declaration(
-    LUNG_NODULES_SPEC, run_symbol="run_lung_nodules", cohort_symbol="load_lung_nodules"
-)
-HEAD_GLANDS_CAVITIES_MODEL = _declaration(
-    HEAD_GLANDS_CAVITIES_SPEC,
-    run_symbol="run_head_glands_cavities",
-    cohort_symbol="load_head_glands_cavities",
-)
-HEAD_MUSCLES_MODEL = _declaration(
-    HEAD_MUSCLES_SPEC, run_symbol="run_head_muscles", cohort_symbol="load_head_muscles"
-)
-HEADNECK_BONES_VESSELS_MODEL = _declaration(
-    HEADNECK_BONES_VESSELS_SPEC,
-    run_symbol="run_headneck_bones_vessels",
-    cohort_symbol="load_headneck_bones_vessels",
-)
-HEADNECK_MUSCLES_MODEL = _declaration(
-    HEADNECK_MUSCLES_SPEC,
-    run_symbol="run_headneck_muscles",
-    cohort_symbol="load_headneck_muscles",
-)
-OCULOMOTOR_MUSCLES_MODEL = _declaration(
-    OCULOMOTOR_MUSCLES_SPEC,
-    run_symbol="run_oculomotor_muscles",
-    cohort_symbol="load_oculomotor_muscles",
-)
-CRANIOFACIAL_STRUCTURES_MODEL = _declaration(
-    CRANIOFACIAL_STRUCTURES_SPEC,
-    run_symbol="run_craniofacial_structures",
-    cohort_symbol="load_craniofacial_structures",
-)
-ABDOMINAL_MUSCLES_MODEL = _declaration(
-    ABDOMINAL_MUSCLES_SPEC,
-    run_symbol="run_abdominal_muscles",
-    cohort_symbol="load_abdominal_muscles",
-)
-VENTRICLE_PARTS_MODEL = _declaration(
-    VENTRICLE_PARTS_SPEC, run_symbol="run_ventricle_parts", cohort_symbol="load_ventricle_parts"
-)
-HIP_IMPLANT_MODEL = _declaration(
-    HIP_IMPLANT_SPEC, run_symbol="run_hip_implant", cohort_symbol="load_hip_implant"
-)
-BREASTS_MODEL = _declaration(
-    BREASTS_SPEC, run_symbol="run_breasts", cohort_symbol="load_breasts"
-)
-VERTEBRAE_BODY_MODEL = _declaration(
-    VERTEBRAE_BODY_SPEC, run_symbol="run_vertebrae_body", cohort_symbol="load_vertebrae_body"
-)
-TEETH_MODEL = _declaration(
-    TEETH_SPEC, run_symbol="run_teeth", cohort_symbol="load_teeth"
-)
