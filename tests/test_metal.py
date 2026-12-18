@@ -275,10 +275,10 @@ def test_probability_job_matches_legacy_file_path_without_writing_a_ct(
     assert properties["inputs"] == []
 
 
-def test_fast_fp32_precision_runs_and_records_precision(
+def test_precisions_run_and_record_precision(
     tmp_path: Path, ct_data: NDArray[np.float32],
 ) -> None:
-    """Opt-in precision='fast-fp32' passes through run and load_model to nnunet-mlx."""
+    """The fast-fp32 default and each opt-in precision pass through run and load_model."""
     root, task = tmp_path / "fast_models", 298
     _write_synthetic_model(
         root, task, "Dataset298_TotalSegmentator_total_6mm_1559subj",
@@ -289,11 +289,11 @@ def test_fast_fp32_precision_runs_and_records_precision(
     save_nifti(nib.Nifti1Image(data, np.diag([6.0] * 3 + [1])), image)
 
     baseline = run(
-        image_path=image, output_dir=tmp_path / "source", weights_path=root, mode="coarse",
+        image_path=image, output_dir=tmp_path / "source", weights_path=root,
+        mode="coarse", precision="source-fp32",
     )
     fast = run(
-        image_path=image, output_dir=tmp_path / "fast", weights_path=root,
-        mode="coarse", precision="fast-fp32",
+        image_path=image, output_dir=tmp_path / "fast", weights_path=root, mode="coarse",
     )
     assert baseline["details"]["precision"] == "source-fp32"
     assert fast["details"]["precision"] == "fast-fp32"
@@ -301,7 +301,7 @@ def test_fast_fp32_precision_runs_and_records_precision(
         load_nifti(Path(fast["outputs"]["mask"])).dataobj,
         load_nifti(Path(baseline["outputs"]["mask"])).dataobj,
     )
-    with load_model(weights_path=root, precision="fast-fp32") as model:
+    with load_model(weights_path=root) as model:
         loaded = model.run(
             image_path=image, output_dir=tmp_path / "loaded", mode="coarse",
         )

@@ -23,7 +23,13 @@ from medmlx_core.timing import measure_stage
 from medmlx_core.weights import model_folder, weights_revision
 
 from totalsegmentator_mlx.labels import LABELS
-from totalsegmentator_mlx.models import PRECISION, SOURCE_PROFILE, Mode, Precision, check_precision
+from totalsegmentator_mlx.models import (
+    CT_PRECISION,
+    SOURCE_PROFILE,
+    Mode,
+    Precision,
+    check_precision,
+)
 
 if TYPE_CHECKING:
     import nibabel as nib
@@ -112,19 +118,24 @@ def estimate_peak_bytes(
         return None
     mm = {"fast": 3.0, "coarse": 6.0}.get(str(arguments.get("mode")), 1.5)
     voxels = math.prod(math.ceil(n / mm) for n in extent)
-    # Dataset 298 peaked below 0.45 GB for coarse liver masks on three CTs.
-    # Retain the standard allowance outside the measured grid and class selection.
+    # Dataset 298 peaked below 0.45 GB for coarse liver masks on three CTs with
+    # source-fp32. Inside this grid, fast-fp32 peaked at 0.98 GB on two CTs: its
+    # Metal/NAX convolutions add about 0.53 GB of workspace. Retain the standard
+    # allowance outside the measured grid, class selection and precisions.
+    coarse_network = {"source-fp32": 650_000_000, "fast-fp32": 1_000_000_000}.get(
+        str(arguments.get("precision", CT_PRECISION))
+    )
     coarse_only = (
-        arguments.get("mode") == "coarse"
+        coarse_network is not None
+        and arguments.get("mode") == "coarse"
         and arguments.get("classes") in (["liver"], ("liver",))
         and voxels <= 530_485
         and max(extent) <= 505
-        and arguments.get("precision", PRECISION) == PRECISION
         and not any(arguments.get(key) for key in (
             "model_part", "roi_subset", "robust_crop", "body_seg", "force_split",
         ))
     )
-    network = 650_000_000 if coarse_only else 5_000_000_000
+    network = coarse_network if coarse_only and coarse_network else 5_000_000_000
     return network + 4 * math.prod(shape) + 8 * voxels
 
 
@@ -158,7 +169,7 @@ def run(
     force_split: bool = False,
     probabilities: bool = False,
     overwrite: bool = False,
-    precision: Precision = PRECISION,
+    precision: Precision = CT_PRECISION,
 ) -> RunResult:
     """Segment a CT and write ``mask.nii.gz`` with global labels on the input grid.
 
@@ -245,7 +256,7 @@ class TotalSegmentatorModel:
         self,
         *,
         weights_path: PathLike | None = None,
-        precision: Precision = PRECISION,
+        precision: Precision = CT_PRECISION,
     ) -> None:
         """Resolve (downloading if omitted) the weights folder; networks load lazily."""
         from totalsegmentator_mlx.engine import Networks
@@ -308,7 +319,7 @@ class TotalSegmentatorModel:
 def load_model(
     *,
     weights_path: PathLike | None = None,
-    precision: Precision = PRECISION,
+    precision: Precision = CT_PRECISION,
 ) -> TotalSegmentatorModel:
     """Load TotalSegmentator once to segment several CTs, or for a MedMLX cohort.
 
@@ -361,7 +372,7 @@ def _segment(
     revision: str | None,
     networks: Networks,
     *,
-    precision: Precision = PRECISION,
+    precision: Precision = CT_PRECISION,
 ) -> RunResult:
     """Admit the models, segment, then publish this run's files together."""
     from totalsegmentator_mlx.pipeline import check_models, run_request

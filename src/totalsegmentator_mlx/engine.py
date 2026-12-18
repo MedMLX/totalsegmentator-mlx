@@ -19,7 +19,7 @@ from medmlx_core.timing import measure_stage
 
 from totalsegmentator_mlx.labels import BODY_MODEL
 from totalsegmentator_mlx.models import (
-    PRECISION,
+    CT_PRECISION,
     PRECISIONS,
     SOURCE_PROFILE,
     TASK_SPACING,
@@ -45,7 +45,7 @@ class Networks:
     lock because all networks share the one Metal device.
     """
 
-    def __init__(self, *, retain: bool, precision: Precision = PRECISION) -> None:
+    def __init__(self, *, retain: bool, precision: Precision = CT_PRECISION) -> None:
         """Start with no network loaded; each loads on first use."""
         self._retain = retain
         self._precision: Precision = precision
@@ -179,7 +179,7 @@ def _warm_up(predictor: ModelFolderPredictor, task_id: int) -> None:
 
 @measure_stage("loading")
 def load_predictor(
-    folder: Path, task_id: int, *, precision: Precision = PRECISION,
+    folder: Path, task_id: int, *, precision: Precision = CT_PRECISION,
 ) -> ModelFolderPredictor:
     """Load one fold-0 model onto Metal with TotalSegmentator's inference settings.
 

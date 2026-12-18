@@ -91,7 +91,7 @@ downloads them ahead of time. For local weights, pass the downloaded bundle fold
 | `force_split` | Use upstream's three overlapping slabs even for smaller volumes |
 | `probabilities` | Also write `probabilities.npz` and `probabilities.pkl` for one uncropped model |
 | `overwrite` | `False` by default; existing outputs are replaced only when `True` |
-| `precision` | `source-fp32` (default, the pinned PyTorch CPU float32 operation order on Metal), `fast-fp32` or `fast-fp16` (Metal/NAX convolutions) |
+| `precision` | `fast-fp32` (default for the `total` task) or `fast-fp16`, Metal/NAX convolutions; `source-fp32` (default for `total_mr` and every subtask but `lung_nodules`) keeps the pinned PyTorch CPU float32 operation order |
 
 - **Cropping:** with `roi_subset`, standard mode runs only the parts that contain those
   structures. `roi_subset` cannot be combined with `classes`, `model_part` or `body_seg`, and
@@ -208,8 +208,8 @@ totalsegmentator-mlx predict --image-path ct.nii.gz --output-dir out
 - Supports the `total` CT task (Dataset291–295, 297, 298 and 300 for body cropping) and all
   26 Apache-2.0 MRI and CT subtasks listed above.
 - Models use fold 0 without mirroring (`3d_fullres`, `3d_fullres_high`, or `3d_lowres_high`
-  for Dataset113). Dataset913 (`lung_nodules`) uses `ResidualEncoderUNet` and defaults to
-  `fast-fp32`.
+  for Dataset113). Dataset913 (`lung_nodules`) uses `ResidualEncoderUNet` and also defaults
+  to `fast-fp32`.
 - Input and output are NIfTI. License-gated TotalSegmentator tasks and upstream's extra
   export, statistics and training options are unsupported.
 

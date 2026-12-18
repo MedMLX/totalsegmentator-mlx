@@ -39,6 +39,21 @@ table below had no differing voxels. The CT, MRI and subtask pipelines follow
 | autoPET FDG whole-body CT, 400 × 400 × 284 | Fast, coarse |
 | Abdominal MRI, 320 × 260 × 72 | `total_mr` standard and fast |
 
+These runs used `source-fp32`, which keeps upstream's PyTorch CPU float32 operation
+order. The `total` task now defaults to `fast-fp32`, whose Metal/NAX convolutions
+sum in a different order. Against `source-fp32`, its masks differed in 3 voxels
+across standard, fast and coarse runs on four CTs:
+
+| CT | Standard | Fast | Coarse |
+| --- | ---: | ---: | ---: |
+| HCC-TACE-Seg HCC_063, 512 × 512 × 99 | 0 | 0 | 0 |
+| autoPET FDG whole body, 400 × 400 × 284 | 1 | 2 | 0 |
+| AMOS22 amos_0008, 768 × 768 × 101 | 0 | 0 | 0 |
+| CPTAC-CCRCC C3N-01536 venous, 478 × 277 × 161 | 0 | 0 | 0 |
+
+`fast-fp32` adds about 0.53 GB of convolution workspace to peak MLX memory.
+Pass `precision="source-fp32"` for upstream's operation order.
+
 ## Example images
 
 The README shows two views of one [autoPET-III-Lite](https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite)

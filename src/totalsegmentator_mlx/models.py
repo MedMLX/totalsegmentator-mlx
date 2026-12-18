@@ -24,6 +24,10 @@ SOURCE_PROFILE = "totalsegmentator-v2-ct"
 type Precision = Literal["source-fp32", "fast-fp32", "fast-fp16"]
 PRECISIONS: tuple[Precision, ...] = ("source-fp32", "fast-fp32", "fast-fp16")
 PRECISION: Precision = "source-fp32"
+# The total CT task defaults to Metal/NAX FP32 convolutions: about 30% faster per tile
+# than the source order on an M5 Max. Their masks differed from source-fp32 in 3 voxels
+# on four CTs (docs/technical.md); precision="source-fp32" keeps upstream's order.
+CT_PRECISION: Precision = "fast-fp32"
 
 type Mode = Literal["standard", "fast", "coarse"]
 MODES: tuple[Mode, ...] = ("standard", "fast", "coarse")

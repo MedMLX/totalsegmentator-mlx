@@ -32,7 +32,7 @@ from totalsegmentator_mlx.geometry import (
 from totalsegmentator_mlx.imageio import save_nifti
 from totalsegmentator_mlx.medmlx import OUTPUT_FILES, RunResult, publish_result
 from totalsegmentator_mlx.models import (
-    PRECISION,
+    CT_PRECISION,
     TASK_SPACING,
     Mode,
     Precision,
@@ -109,7 +109,7 @@ def run_batch(
     *, image_paths: Sequence[PathLike], output_dirs: Sequence[PathLike],
     weights_path: PathLike | None = None, classes: Sequence[str] | None = None,
     mode: Mode = "standard", model_part: str | None = None, force_split: bool = False,
-    precision: Precision = PRECISION, overwrite: bool = False,
+    precision: Precision = CT_PRECISION, overwrite: bool = False,
     workspace_dir: PathLike | None = None,
 ) -> list[RunResult]:
     """Segment a cohort in model order and return one result per input CT.
