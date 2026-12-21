@@ -16,7 +16,7 @@ Segment 117 CT structures, 50 MRI structures, and 25 clinical subtasks with Tota
 
 <sub>3D surfaces and axial labels from one [autoPET-III-Lite](https://huggingface.co/datasets/YongchengYAO/autoPET-III-Lite) CT ([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)). Standard mode at 1.5 mm, with surfaces smoothed for display.</sub>
 
-[Model guide](https://medmlx.org/models/totalsegmentator-mlx/) · [Weights](https://huggingface.co/MedMLX/totalsegmentator-mlx) · [Original model](https://github.com/wasserth/TotalSegmentator)
+[Model guide](https://medmlx.org/models/totalsegmentator-mlx/) · [Get started with MedMLX](https://medmlx.org/get-started/) · [Weights](https://huggingface.co/MedMLX/totalsegmentator-mlx) · [Original model](https://github.com/wasserth/TotalSegmentator)
 
 </div>
 
