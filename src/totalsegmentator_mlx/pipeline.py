@@ -336,15 +336,16 @@ def check_request(
     )
 
 
-def check_models(request: Request, root: Path, outputs: Sequence[Path]) -> None:
+def check_models(
+    task_ids: tuple[int, ...], root: Path, outputs: Sequence[Path], *, crop_task: int | None = None,
+) -> None:
     """Admit the request's model folders and keep ``outputs`` off their files.
 
     Raises:
         AssetNotReadyError: A required converted model is missing or mismatched.
         InvalidInputError: An output is one of the model files.
     """
-    task_ids = request.task_ids
-    validate_models(root, task_ids if request.crop_task is None else (request.crop_task, *task_ids))
+    validate_models(root, task_ids if crop_task is None else (crop_task, *task_ids))
     filenames = (
         "plans.json",
         "dataset.json",

@@ -137,19 +137,22 @@ def run_batch(
             path, classes=classes, mode=mode, model_part=model_part, force_split=force_split,
         )
 
-    requests = [admit(path) for path in inputs]
-    task_ids, selected = requests[0].task_ids, requests[0].selected
-    if weights_path is None:
-        import_mlx()
-    root = weights_folder("totalsegmentator", weights_path)
-    check_models(requests[0], root, [path for group in outputs for path in group.values()])
-    revision = weights_revision(root)
     with TemporaryDirectory(prefix="totalsegmentator-", dir=workspace_dir) as workspace:
         base = Path(workspace)
-        staged: list[_Case] = []
-        for index, (req, target) in enumerate(zip(requests, outputs, strict=True)):
-            staged.append(_stage(req, target, base / str(index)))
-        requests.clear()
+        # Stage one scan at a time. Only the task plan and restoration grids
+        # survive staging, and all inputs must validate before any download.
+        first = admit(inputs[0])
+        task_ids, selected = first.task_ids, first.selected
+        staged = [_stage(first, outputs[0], base / "0")]
+        del first
+        for index in range(1, len(inputs)):
+            staged.append(_stage(admit(inputs[index]), outputs[index], base / str(index)))
+
+        if weights_path is None:
+            import_mlx()
+        root = weights_folder("totalsegmentator", weights_path)
+        check_models(task_ids, root, [path for group in outputs for path in group.values()])
+        revision = weights_revision(root)
         networks = Networks(retain=False, precision=precision)
         try:
             for task in task_ids:

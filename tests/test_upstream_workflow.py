@@ -7,16 +7,20 @@ Fixture provenance documents the source revisions and the controlled labels.
 """
 
 import os
+import weakref
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TypedDict
 
 import nibabel as nib
 import numpy as np
 import pytest
+from medmlx_core.volumes import save_nifti
 from nifti_io import load_nifti
 
-from totalsegmentator_mlx import run, run_batch
+from totalsegmentator_mlx import batch, run, run_batch
 from totalsegmentator_mlx.models import Mode, Precision, model_labels
+from totalsegmentator_mlx.pipeline import Request, check_request
 
 
 class WorkflowOptions(TypedDict, total=False):
@@ -133,3 +137,41 @@ def test_model_major_cohort_matches_reference_grids(
         np.testing.assert_array_equal(actual.affine, expected.affine)
         assert actual.header.binaryblock == expected.header.binaryblock
         assert actual.header.extensions == expected.header.extensions
+
+
+def test_batch_releases_source_before_next_decode(
+    tmp_path: Path, model_root: Path, loaded_parts: list[int], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No decoded CT survives until the next input or first network load."""
+    sources: list[weakref.ReferenceType[object]] = []
+
+    def track(
+        path: Path, *, classes: Sequence[str] | None, mode: Mode, model_part: str | None,
+        force_split: bool,
+    ) -> Request:
+        assert all(ref() is None for ref in sources)
+        request = check_request(
+            path, classes=classes, mode=mode, model_part=model_part, force_split=force_split,
+        )
+        sources.append(weakref.ref(request.image.data))
+        return request
+
+    def before_network(*args: object, **kwargs: object) -> Path:
+        assert len(sources) == 4 and all(ref() is None for ref in sources)
+        return model_root
+
+    monkeypatch.setattr(batch, "check_request", track)
+    monkeypatch.setattr(batch, "weights_folder", before_network)
+    inputs = [tmp_path / f"ct-{i}.nii.gz" for i in range(4)]
+    for i, path in enumerate(inputs):
+        data = np.full((8, 9, 10), i, dtype=np.int16)
+        save_nifti(nib.Nifti1Image(data, np.diag([1.5, 1.5, 1.5, 1.0])), path)
+    outputs = [tmp_path / f"seg-{i}" for i in range(4)]
+    results = run_batch(image_paths=inputs, output_dirs=outputs, weights_path=model_root)
+    assert loaded_parts == [291, 292, 293, 294, 295]
+    for image, directory, result in zip(inputs, outputs, results, strict=True):
+        single = run(image_path=image, output_dir=directory / "single", weights_path=model_root)
+        actual = load_nifti(Path(result["outputs"]["mask"]))
+        expected = load_nifti(Path(single["outputs"]["mask"]))
+        np.testing.assert_array_equal(actual.dataobj, expected.dataobj)
+        np.testing.assert_array_equal(actual.affine, expected.affine)

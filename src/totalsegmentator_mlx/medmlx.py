@@ -375,7 +375,7 @@ def _segment(
     """Admit the models, segment, then publish this run's files together."""
     from totalsegmentator_mlx.pipeline import check_models, run_request
 
-    check_models(request, folder, list(targets.values()))
+    check_models(request.task_ids, folder, list(targets.values()), crop_task=request.crop_task)
     labels, prediction = run_request(request, folder, networks)
     result = publish_result(
         labels, prediction, targets, request.selected, request.mode, revision, precision,
