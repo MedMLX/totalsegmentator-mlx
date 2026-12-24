@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "totalsegmentator-mlx"
-version = "0.5.0"
+version = "0.6.0"
 description = "Segment 117 CT structures with TotalSegmentator v2 in native MLX"
 readme = "README.md"
 classifiers = [
@@ -40,7 +40,7 @@ authors = [
 dependencies = [
   "medmlx-core[nifti]>=0.3.9,<0.4",
   "mlx>=0.32.5,<0.33; platform_system == 'Darwin' and platform_machine == 'arm64'",
-  "nnunet-mlx>=0.12.0,<0.13",
+  "nnunet-mlx>=0.13.0,<0.14",
   "nibabel>=5.3,<6",
   "numpy>=2.0,<3",
   "scipy>=1.18.1,<2",
@@ -48,7 +48,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://medmlx.org"
-Documentation = "https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.5.0/README.md"
+Documentation = "https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.6.0/README.md"
 Repository = "https://github.com/MedMLX/totalsegmentator-mlx"
 Issues = "https://github.com/MedMLX/totalsegmentator-mlx/issues"
 Weights = "https://huggingface.co/MedMLX/totalsegmentator-mlx"
