@@ -32,6 +32,18 @@ class WorkflowOptions(TypedDict, total=False):
     body_seg: bool
 
 
+def _recording(filename: str) -> Path:
+    """Locate a local recording, or name the command that makes it."""
+    default = Path(__file__).resolve().parents[1] / "work" / "real-reference"
+    path = Path(os.environ.get("MEDMLX_TEST_REFERENCES", str(default))) / filename
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"{path} is missing. Record it with scripts/record_workflow_reference.py "
+            "(tests/README.md)"
+        )
+    return path
+
+
 @pytest.fixture
 def loaded_parts(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Use the upstream reference predictor and record which checkpoints are loaded."""
@@ -91,14 +103,8 @@ def test_outer_workflow_matches_independent_reference(
 ) -> None:
     """Compare source-grid labels and metadata with upstream workflow fixtures."""
 
-    default = Path(__file__).resolve().parents[1] / "work" / "real-reference"
-    directory = os.environ.get("MEDMLX_TEST_REFERENCES", str(default))
-    fixtures = Path(directory)
-    source_path = fixtures / f"{source}_ct.nii.gz"
-    ref_path = fixtures / f"{reference}_reference.nii.gz"
-    if not source_path.is_file() or not ref_path.is_file():
-        pytest.skip(f"Missing workflow reference fixture in {fixtures}")
-    expected = load_nifti(ref_path)
+    source_path = _recording(f"{source}_ct.nii.gz")
+    expected = load_nifti(_recording(f"{reference}_reference.nii.gz"))
     result = run(
         image_path=source_path,
         output_dir=tmp_path,
@@ -116,23 +122,16 @@ def test_model_major_cohort_matches_reference_grids(
     tmp_path: Path, model_root: Path, loaded_parts: list[int],
 ) -> None:
     """Two CT orientations share five loads and retain their individual label tables."""
-    default = Path(__file__).resolve().parents[1] / "work" / "real-reference"
-    fixtures = Path(os.environ.get("MEDMLX_TEST_REFERENCES", str(default)))
     names = ("anisotropic", "permuted")
-    for name in names:
-        source_path = fixtures / f"{name}_ct.nii.gz"
-        ref_path = fixtures / f"{name}_reference.nii.gz"
-        if not source_path.is_file() or not ref_path.is_file():
-            pytest.skip(f"Missing workflow reference fixture in {fixtures}")
     results = run_batch(
-        image_paths=[fixtures / f"{name}_ct.nii.gz" for name in names],
+        image_paths=[_recording(f"{name}_ct.nii.gz") for name in names],
         output_dirs=[tmp_path / name for name in names], weights_path=model_root,
         workspace_dir=tmp_path,
     )
     assert loaded_parts == [291, 292, 293, 294, 295]
     for name, result in zip(names, results, strict=True):
         actual = load_nifti(Path(result["outputs"]["mask"]))
-        expected = load_nifti(fixtures / f"{name}_reference.nii.gz")
+        expected = load_nifti(_recording(f"{name}_reference.nii.gz"))
         np.testing.assert_array_equal(actual.dataobj, expected.dataobj)
         np.testing.assert_array_equal(actual.affine, expected.affine)
         assert actual.header.binaryblock == expected.header.binaryblock
