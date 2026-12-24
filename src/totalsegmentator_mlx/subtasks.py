@@ -1157,7 +1157,11 @@ def run_mr(
     overwrite: bool = False,
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
-    """Segment 50 whole-body structures in MRI with TotalSegmentator ``total_mr``."""
+    """Segment 50 whole-body structures in MRI with TotalSegmentator ``total_mr``.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 MRI (``.nii`` or ``.nii.gz``).
+    """
     check_precision(precision)
     roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
@@ -1817,7 +1821,12 @@ def run_body(
     overwrite: bool = False,
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
-    """Segment body trunk and extremities in CT with TotalSegmentator ``body``."""
+    """Segment body trunk and extremities in CT with TotalSegmentator ``body``.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 CT (``.nii`` or ``.nii.gz``) in
+            Hounsfield units.
+    """
     return _run_body_modality(
         "CT",
         image_path=image_path,
@@ -1847,7 +1856,11 @@ def run_body_mr(
     overwrite: bool = False,
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
-    """Segment body trunk and extremities in MRI with TotalSegmentator ``body_mr``."""
+    """Segment body trunk and extremities in MRI with TotalSegmentator ``body_mr``.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 MRI (``.nii`` or ``.nii.gz``).
+    """
     return _run_body_modality(
         "MRI",
         image_path=image_path,
@@ -1937,7 +1950,12 @@ def _make_runner(
     ) -> SubtaskModel:
         return SubtaskModel(spec, weights_path=weights_path, precision=precision)
 
-    _run.__doc__ = f"Segment one {spec.modality} scan with TotalSegmentator ``{spec.task_name}``."
+    units = " in Hounsfield units" if spec.modality == "CT" else ""
+    _run.__doc__ = f"""Segment one {spec.modality} scan with TotalSegmentator ``{spec.task_name}``.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 {spec.modality} (``.nii`` or ``.nii.gz``){units}.
+    """
     _load.__doc__ = f"Load TotalSegmentator ``{spec.task_name}`` once for sequential scans."
     return _run, _load
 
