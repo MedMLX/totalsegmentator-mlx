@@ -3,12 +3,12 @@
 from medmlx_core.declarations import ModelDeclaration
 
 from totalsegmentator_mlx.subtasks import (
-    LIVER_LESIONS_MR_MODEL,
+    LIVER_LESIONS_MR_SPEC,
     load_liver_lesions_mr,
     run_liver_lesions_mr,
-    task_declaration,
+    subtask_declaration,
 )
 
-MODEL: ModelDeclaration = task_declaration(LIVER_LESIONS_MR_MODEL, __name__)
+MODEL: ModelDeclaration = subtask_declaration(LIVER_LESIONS_MR_SPEC, __name__)
 run = run_liver_lesions_mr
 load_model = load_liver_lesions_mr

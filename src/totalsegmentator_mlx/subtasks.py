@@ -5,6 +5,7 @@ Importing this module does not import MLX or the nnunet-mlx engine.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 
 import nibabel as nib
 import numpy as np
-from medmlx_core.declarations import ImageInput, ModelDeclaration
+from medmlx_core.declarations import EstimateImage, ImageInput, ModelDeclaration, physical_extent_mm
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
@@ -459,19 +460,28 @@ def _image_requirement(modality: Literal["CT", "MRI"]) -> ImageInput:
     return {"modality": "MRI"}
 
 
-def _declaration(
+def subtask_declaration(
     spec: SubtaskSpec,
+    module_name: str,
     *,
-    run_symbol: str,
-    cohort_symbol: str,
+    run_symbol: str = "run",
+    cohort_symbol: str = "load_model",
 ) -> ModelDeclaration:
+    """Build a MedMLX registration from the subtask spec and its entry-point module."""
+    estimator = (
+        "estimate_body_peak_bytes"
+        if spec.model_id in {"totalsegmentator-body", "totalsegmentator-vertebrae-body"}
+        else "estimate_subtask_peak_bytes"
+    )
     return {
         "id": spec.model_id,
         "label": spec.label,
         "task": "segmentation",
-        "run": f"{__name__}:{run_symbol}",
-        "cohort": f"{__name__}:{cohort_symbol}",
+        "run": f"{module_name}:{run_symbol}",
+        "cohort": f"{module_name}:{cohort_symbol}",
         "input_requirements": [{"images": {"image_path": _image_requirement(spec.modality)}}],
+        "validate_arguments": f"{__name__}:validate_arguments",
+        "estimate_peak_bytes": f"{__name__}:{estimator}",
         "peak_memory_gb": spec.peak_memory_gb,
         "summary": spec.summary,
         "labels": {str(number): name for number, name in spec.labels.items()},
@@ -924,6 +934,88 @@ def _mr_task_ids(mode: Mode, roi: Mapping[int, str] | None) -> tuple[int, ...]:
     return tuple(tid for tid in (850, 851) if names & set(_MR_PART_LABELS[tid].values()))
 
 
+def validate_arguments(*, precision: Precision, overwrite: object, **_: object) -> None:
+    """Check the shared subtask options without opening a scan or checkpoint."""
+    check_precision(precision)
+    if type(overwrite) is not bool:
+        raise InvalidInputError("overwrite must be boolean")
+
+
+def estimate_subtask_peak_bytes(
+    *, arguments: Mapping[str, object], images: Sequence[EstimateImage],
+    device: Mapping[str, object], reference_peak_bytes: int | None = None,
+) -> int | None:
+    """Reserve native-grid image and restoration buffers above each task's measured peak.
+
+    The crop is unknown before segmentation. The measured peak covers the network
+    working set and this allowance uses the whole field of view.
+    """
+    if not reference_peak_bytes or len(images) != 1 or arguments.get("weights_path") is not None:
+        return None
+    shape = images[0]["shape"]
+    if len(shape) != 3 or min(shape) <= 0:
+        return None
+    return reference_peak_bytes + 8 * math.prod(shape)
+
+
+def estimate_body_peak_bytes(
+    *, arguments: Mapping[str, object], images: Sequence[EstimateImage],
+    device: Mapping[str, object], reference_peak_bytes: int | None = None,
+) -> int | None:
+    """Allow for CT body and vertebral tiles beyond the reference scan."""
+    # Across three full CTs the highest peak less native buffers was 2.54 GB
+    # (rounded up). Keep headroom for tile placement and higher future references.
+    base = estimate_subtask_peak_bytes(
+        arguments=arguments, images=images, device=device,
+        reference_peak_bytes=max(reference_peak_bytes or 0, 2_650_000_000),
+    )
+    if base is None:
+        return None
+    extent = physical_extent_mm(images[0])
+    if extent is None:
+        return None
+    # A thick-slice scan can have fewer native voxels but a larger network grid.
+    # Allow for the float32 resampled CT on that grid before any cropping.
+    mm = 6.0 if arguments.get("mode") == "fast" else 1.5
+    return base + 4 * math.prod(math.ceil(x / mm) for x in extent)
+
+
+def estimate_mr_peak_bytes(
+    *, arguments: Mapping[str, object], images: Sequence[EstimateImage],
+    device: Mapping[str, object],
+) -> int | None:
+    """Allow for full-grid MRI resampling and label restoration before any crop."""
+    if len(images) != 1 or arguments.get("weights_path") is not None:
+        return None
+    shape = images[0]["shape"]
+    extent = physical_extent_mm(images[0])
+    if extent is None:
+        return None
+    mm = {"fast": 3.0, "coarse": 6.0}.get(str(arguments.get("mode")), 1.5)
+    voxels = math.prod(math.ceil(n / mm) for n in extent)
+    return 2_460_000_000 + 4 * math.prod(shape) + 8 * voxels
+
+
+def validate_mr_arguments(
+    *, mode: Mode, classes: Sequence[str] | None, roi_subset: Sequence[str] | None,
+    precision: Precision, **_: object,
+) -> None:
+    """Verify MRI label selection and resolution before inference."""
+    check_precision(precision)
+    _mr_options(mode, classes, roi_subset)
+
+
+def _mr_options(
+    mode: Mode, classes: Sequence[str] | None, roi_subset: Sequence[str] | None,
+) -> tuple[dict[int, str] | None, dict[int, str], tuple[int, ...]]:
+    if roi_subset is not None and classes is not None:
+        raise InvalidInputError("roi_subset cannot be combined with classes")
+    roi = None if roi_subset is None else _select_mr_labels(roi_subset)
+    selected = roi if roi is not None else _select_mr_labels(classes)
+    task_ids = _mr_task_ids(mode, roi)
+    return roi, selected, task_ids
+
+
 def _run_mr_with_networks(
     source: nib.Nifti1Image,
     targets: dict[str, Path],
@@ -932,15 +1024,12 @@ def _run_mr_with_networks(
     networks: _SubtaskNetworks,
     *,
     mode: Mode,
-    classes: Sequence[str] | None,
-    roi_subset: Sequence[str] | None,
+    roi: dict[int, str] | None,
+    selected: dict[int, str],
+    task_ids: tuple[int, ...],
+    filter_labels: bool,
     precision: Precision,
 ) -> SubtaskRunResult:
-    if roi_subset is not None and classes is not None:
-        raise InvalidInputError("roi_subset cannot be combined with classes")
-    roi = None if roi_subset is None else _select_mr_labels(roi_subset)
-    selected = roi if roi is not None else _select_mr_labels(classes)
-    task_ids = _mr_task_ids(mode, roi)
     spacing = 1.5 if mode == "standard" else (3.0 if mode == "fast" else 6.0)
     part_remaps: dict[int, dict[int, int]] = {
         850: {i: i for i in range(1, 30)},
@@ -984,7 +1073,7 @@ def _run_mr_with_networks(
             full[box] = np.asanyarray(part.dataobj)
             result = source_labels(full, source)
 
-    if roi is not None or classes is not None:
+    if filter_labels:
         values = np.asanyarray(result.dataobj)
         lookup = np.zeros(256, dtype=np.uint8)
         indices = np.fromiter(selected, dtype=np.uint8, count=len(selected))
@@ -1028,10 +1117,20 @@ class TotalSegmentatorMRModel:
         networks = self._networks
         if networks is None:
             raise RuntimeError("TotalSegmentator MRI model is closed")
+        roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
         source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
         return _run_mr_with_networks(
-            source, targets, self._folder, self._revision, networks,
-            mode=mode, classes=classes, roi_subset=roi_subset, precision=self._precision,
+            source,
+            targets,
+            self._folder,
+            self._revision,
+            networks,
+            mode=mode,
+            roi=roi,
+            selected=selected,
+            task_ids=task_ids,
+            filter_labels=roi is not None or classes is not None,
+            precision=self._precision,
         )
 
     def close(self) -> None:
@@ -1058,8 +1157,13 @@ def run_mr(
     overwrite: bool = False,
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
-    """Segment 50 whole-body structures in MRI with TotalSegmentator ``total_mr``."""
+    """Segment 50 whole-body structures in MRI with TotalSegmentator ``total_mr``.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 MRI (``.nii`` or ``.nii.gz``).
+    """
     check_precision(precision)
+    roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
     if weights_path is None:
         import_mlx()
@@ -1067,8 +1171,17 @@ def run_mr(
     networks = _SubtaskNetworks(retain=False, precision=precision)
     try:
         return _run_mr_with_networks(
-            source, targets, folder, weights_revision(folder), networks,
-            mode=mode, classes=classes, roi_subset=roi_subset, precision=precision,
+            source,
+            targets,
+            folder,
+            weights_revision(folder),
+            networks,
+            mode=mode,
+            roi=roi,
+            selected=selected,
+            task_ids=task_ids,
+            filter_labels=roi is not None or classes is not None,
+            precision=precision,
         )
     finally:
         networks.close()
@@ -1090,6 +1203,8 @@ MR_MODEL: ModelDeclaration = {
     "run": f"{__name__}:run_mr",
     "cohort": f"{__name__}:load_mr",
     "input_requirements": [{"images": {"image_path": {"modality": "MRI"}}}],
+    "validate_arguments": f"{__name__}:validate_mr_arguments",
+    "estimate_peak_bytes": "totalsegmentator_mlx.subtasks:estimate_mr_peak_bytes",
     "peak_memory_gb": 2.46,
     "summary": "50 whole-body anatomical structures in MRI (standard, fast or coarse) on Metal.",
     "labels": {str(number): name for number, name in MR_LABELS.items()},
@@ -1706,7 +1821,12 @@ def run_body(
     overwrite: bool = False,
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
-    """Segment body trunk and extremities in CT with TotalSegmentator ``body``."""
+    """Segment body trunk and extremities in CT with TotalSegmentator ``body``.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 CT (``.nii`` or ``.nii.gz``) in
+            Hounsfield units.
+    """
     return _run_body_modality(
         "CT",
         image_path=image_path,
@@ -1736,7 +1856,11 @@ def run_body_mr(
     overwrite: bool = False,
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
-    """Segment body trunk and extremities in MRI with TotalSegmentator ``body_mr``."""
+    """Segment body trunk and extremities in MRI with TotalSegmentator ``body_mr``.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 MRI (``.nii`` or ``.nii.gz``).
+    """
     return _run_body_modality(
         "MRI",
         image_path=image_path,
@@ -1757,11 +1881,17 @@ def load_body_mr(
     return BodySubtaskModel("MRI", weights_path=weights_path, precision=precision)
 
 
-BODY_MODEL = _declaration(
-    _body_spec_for_mode("CT", "standard"), run_symbol="run_body", cohort_symbol="load_body"
+BODY_MODEL = subtask_declaration(
+    _body_spec_for_mode("CT", "standard"),
+    __name__,
+    run_symbol="run_body",
+    cohort_symbol="load_body",
 )
-BODY_MR_MODEL = _declaration(
-    _body_spec_for_mode("MRI", "standard"), run_symbol="run_body_mr", cohort_symbol="load_body_mr"
+BODY_MR_MODEL = subtask_declaration(
+    _body_spec_for_mode("MRI", "standard"),
+    __name__,
+    run_symbol="run_body_mr",
+    cohort_symbol="load_body_mr",
 )
 
 
@@ -1820,7 +1950,12 @@ def _make_runner(
     ) -> SubtaskModel:
         return SubtaskModel(spec, weights_path=weights_path, precision=precision)
 
-    _run.__doc__ = f"Segment one {spec.modality} scan with TotalSegmentator ``{spec.task_name}``."
+    units = " in Hounsfield units" if spec.modality == "CT" else ""
+    _run.__doc__ = f"""Segment one {spec.modality} scan with TotalSegmentator ``{spec.task_name}``.
+
+    Args:
+        image_path: Finite 3D NIfTI-1 or NIfTI-2 {spec.modality} (``.nii`` or ``.nii.gz``){units}.
+    """
     _load.__doc__ = f"Load TotalSegmentator ``{spec.task_name}`` once for sequential scans."
     return _run, _load
 
@@ -1850,87 +1985,3 @@ run_hip_implant, load_hip_implant = _make_runner(HIP_IMPLANT_SPEC)
 run_breasts, load_breasts = _make_runner(BREASTS_SPEC)
 run_vertebrae_body, load_vertebrae_body = _make_runner(VERTEBRAE_BODY_SPEC)
 run_teeth, load_teeth = _make_runner(TEETH_SPEC)
-
-LIVER_SEGMENTS_MODEL = _declaration(
-    LIVER_SEGMENTS_SPEC, run_symbol="run_liver_segments", cohort_symbol="load_liver_segments"
-)
-LIVER_SEGMENTS_MR_MODEL = _declaration(
-    LIVER_SEGMENTS_MR_SPEC,
-    run_symbol="run_liver_segments_mr",
-    cohort_symbol="load_liver_segments_mr",
-)
-LIVER_LESIONS_MODEL = _declaration(
-    LIVER_LESIONS_SPEC, run_symbol="run_liver_lesions", cohort_symbol="load_liver_lesions"
-)
-LIVER_LESIONS_MR_MODEL = _declaration(
-    LIVER_LESIONS_MR_SPEC, run_symbol="run_liver_lesions_mr", cohort_symbol="load_liver_lesions_mr"
-)
-CEREBRAL_BLEED_MODEL = _declaration(
-    CEREBRAL_BLEED_SPEC, run_symbol="run_cerebral_bleed", cohort_symbol="load_cerebral_bleed"
-)
-PLEURAL_EFFUSION_MODEL = _declaration(
-    PLEURAL_EFFUSION_SPEC, run_symbol="run_pleural_effusion", cohort_symbol="load_pleural_effusion"
-)
-VERTEBRAE_MR_MODEL = _declaration(
-    VERTEBRAE_MR_SPEC, run_symbol="run_vertebrae_mr", cohort_symbol="load_vertebrae_mr"
-)
-KIDNEY_CYSTS_MODEL = _declaration(
-    KIDNEY_CYSTS_SPEC, run_symbol="run_kidney_cysts", cohort_symbol="load_kidney_cysts"
-)
-TRUNK_CAVITIES_MODEL = _declaration(
-    TRUNK_CAVITIES_SPEC, run_symbol="run_trunk_cavities", cohort_symbol="load_trunk_cavities"
-)
-LUNG_VESSELS_MODEL = _declaration(
-    LUNG_VESSELS_SPEC, run_symbol="run_lung_vessels", cohort_symbol="load_lung_vessels"
-)
-LUNG_NODULES_MODEL = _declaration(
-    LUNG_NODULES_SPEC, run_symbol="run_lung_nodules", cohort_symbol="load_lung_nodules"
-)
-HEAD_GLANDS_CAVITIES_MODEL = _declaration(
-    HEAD_GLANDS_CAVITIES_SPEC,
-    run_symbol="run_head_glands_cavities",
-    cohort_symbol="load_head_glands_cavities",
-)
-HEAD_MUSCLES_MODEL = _declaration(
-    HEAD_MUSCLES_SPEC, run_symbol="run_head_muscles", cohort_symbol="load_head_muscles"
-)
-HEADNECK_BONES_VESSELS_MODEL = _declaration(
-    HEADNECK_BONES_VESSELS_SPEC,
-    run_symbol="run_headneck_bones_vessels",
-    cohort_symbol="load_headneck_bones_vessels",
-)
-HEADNECK_MUSCLES_MODEL = _declaration(
-    HEADNECK_MUSCLES_SPEC,
-    run_symbol="run_headneck_muscles",
-    cohort_symbol="load_headneck_muscles",
-)
-OCULOMOTOR_MUSCLES_MODEL = _declaration(
-    OCULOMOTOR_MUSCLES_SPEC,
-    run_symbol="run_oculomotor_muscles",
-    cohort_symbol="load_oculomotor_muscles",
-)
-CRANIOFACIAL_STRUCTURES_MODEL = _declaration(
-    CRANIOFACIAL_STRUCTURES_SPEC,
-    run_symbol="run_craniofacial_structures",
-    cohort_symbol="load_craniofacial_structures",
-)
-ABDOMINAL_MUSCLES_MODEL = _declaration(
-    ABDOMINAL_MUSCLES_SPEC,
-    run_symbol="run_abdominal_muscles",
-    cohort_symbol="load_abdominal_muscles",
-)
-VENTRICLE_PARTS_MODEL = _declaration(
-    VENTRICLE_PARTS_SPEC, run_symbol="run_ventricle_parts", cohort_symbol="load_ventricle_parts"
-)
-HIP_IMPLANT_MODEL = _declaration(
-    HIP_IMPLANT_SPEC, run_symbol="run_hip_implant", cohort_symbol="load_hip_implant"
-)
-BREASTS_MODEL = _declaration(
-    BREASTS_SPEC, run_symbol="run_breasts", cohort_symbol="load_breasts"
-)
-VERTEBRAE_BODY_MODEL = _declaration(
-    VERTEBRAE_BODY_SPEC, run_symbol="run_vertebrae_body", cohort_symbol="load_vertebrae_body"
-)
-TEETH_MODEL = _declaration(
-    TEETH_SPEC, run_symbol="run_teeth", cohort_symbol="load_teeth"
-)

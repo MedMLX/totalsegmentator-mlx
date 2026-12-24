@@ -219,6 +219,17 @@ class RestorationGrid:
         return _label_image(restored, self.source_affine, self.header)
 
 
+def published_labels(image: nib.Nifti1Image) -> nib.Nifti1Image:
+    """Share the label array on the exact grid a reader gets from the output.
+
+    A NIfTI-2 scan or conversion to millimeters can give the image a more
+    precise in-memory affine than its NIfTI-1 sform. Use the written header's
+    transform for both the grid check and the derived physical measurements.
+    """
+    affine = cast(NiftiHeader, image.header).get_best_affine()
+    return nib.Nifti1Image(np.asanyarray(image.dataobj), affine, image.header)
+
+
 def source_labels(labels: Labels, source: nib.Nifti1Image) -> nib.Nifti1Image:
     """Wrap uint8 labels with the source affine and a copy of its header."""
     return _label_image(labels, spatial_affine(source), source.header)

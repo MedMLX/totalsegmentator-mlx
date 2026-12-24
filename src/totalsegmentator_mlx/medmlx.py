@@ -5,13 +5,16 @@ Importing this module does not import MLX or the nnunet-mlx engine.
 
 from __future__ import annotations
 
+import math
 import pickle
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 import numpy as np
-from medmlx_core.declarations import ModelDeclaration
+from medmlx_core.declarations import EstimateImage, ModelDeclaration, physical_extent_mm
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
@@ -20,7 +23,13 @@ from medmlx_core.timing import measure_stage
 from medmlx_core.weights import model_folder, weights_revision
 
 from totalsegmentator_mlx.labels import LABELS
-from totalsegmentator_mlx.models import PRECISION, SOURCE_PROFILE, Mode, Precision, check_precision
+from totalsegmentator_mlx.models import (
+    CT_PRECISION,
+    SOURCE_PROFILE,
+    Mode,
+    Precision,
+    check_precision,
+)
 
 if TYPE_CHECKING:
     import nibabel as nib
@@ -35,16 +44,37 @@ MODEL: ModelDeclaration = {
     "task": "segmentation",
     "run": "totalsegmentator_mlx.medmlx:run",
     "input_requirements": [{"images": {"image_path": {"modality": "CT", "units": "HU"}}}],
+    "validate_arguments": "totalsegmentator_mlx.medmlx:validate_arguments",
+    "estimate_peak_bytes": "totalsegmentator_mlx.medmlx:estimate_peak_bytes",
     "cohort": "totalsegmentator_mlx.medmlx:load_model",
     # Measured MLX peak for standard mode on a 768x768x101 abdominal CT; larger inputs need more.
     "peak_memory_gb": 5.0,
-    "summary": "CT segmentation (standard, fast or coarse; optional ROI/body crop) on Metal.",
+    "summary": (
+        "Whole-body CT segmentation of 117 abdominal, chest, skeletal and pelvic organs "
+        "(standard, fast or coarse; optional ROI/body crop) on Metal."
+    ),
     "labels": {str(number): name for number, name in LABELS.items()},
     "example_arguments": {
         "image_path": "ct.nii.gz",
         "output_dir": "totalsegmentator_out",
     },
 }
+
+# A workflow can borrow both images until its next stage has consumed them.
+# Plain runs never retain the arrays. Paths identify exactly which result was published.
+_CAPTURE: ContextVar[dict[Path, nib.Nifti1Image] | None] = ContextVar("volumes", default=None)
+
+
+@contextmanager
+def capture_volumes() -> Generator[dict[Path, nib.Nifti1Image]]:
+    """Share this call's decoded CT and source-grid labels with a worker-local consumer."""
+    images: dict[Path, nib.Nifti1Image] = {}
+    token = _CAPTURE.set(images)
+    try:
+        yield images
+    finally:
+        _CAPTURE.reset(token)
+
 
 # Every role is reserved on each run, so a run never leaves another run's files beside its own.
 OUTPUT_FILES = {
@@ -68,6 +98,61 @@ class Details(TypedDict):
 type RunResult = _RunResult[Details]
 
 
+def estimate_peak_bytes(
+    *, arguments: Mapping[str, object], images: Sequence[EstimateImage],
+    device: Mapping[str, object],
+) -> int | None:
+    """Project full-field CT allocations for the selected TotalSegmentator grid."""
+    if len(images) != 1 or arguments.get("weights_path") is not None:
+        return None
+    shape = images[0]["shape"]
+    extent = physical_extent_mm(images[0])
+    if extent is None:
+        return None
+    # Standard mode loads one part at a time. Use its measured peak as the
+    # working set, then allow for CT resampling and label restoration. Probability
+    # export retains class maps and has a different allocation profile.
+    if arguments.get("probabilities"):
+        return None
+    mm = {"fast": 3.0, "coarse": 6.0}.get(str(arguments.get("mode")), 1.5)
+    voxels = math.prod(math.ceil(n / mm) for n in extent)
+    # Dataset 298 peaked below 0.45 GB for coarse liver masks on three CTs with
+    # source-fp32. Inside this grid, fast-fp32 peaked at 0.98 GB on two CTs: its
+    # Metal/NAX convolutions add about 0.53 GB of workspace. Retain the standard
+    # allowance outside the measured grid, class selection and precisions.
+    coarse_network = {"source-fp32": 650_000_000, "fast-fp32": 1_000_000_000}.get(
+        str(arguments.get("precision", CT_PRECISION))
+    )
+    coarse_only = (
+        coarse_network is not None
+        and arguments.get("mode") == "coarse"
+        and arguments.get("classes") in (["liver"], ("liver",))
+        and voxels <= 530_485
+        and max(extent) <= 505
+        and not any(arguments.get(key) for key in (
+            "model_part", "roi_subset", "robust_crop", "body_seg", "force_split",
+        ))
+    )
+    network = coarse_network if coarse_only and coarse_network else 5_000_000_000
+    return network + 4 * math.prod(shape) + 8 * voxels
+
+
+def validate_arguments(
+    *, mode: Mode, model_part: str | None, classes: Sequence[str] | None,
+    roi_subset: Sequence[str] | None, robust_crop: bool, body_seg: bool, force_split: bool,
+    probabilities: bool, precision: Precision, **_: object,
+) -> None:
+    """Check the same crop, task, label and probability constraints as inference."""
+    from totalsegmentator_mlx.pipeline import plan_request
+
+    check_precision(precision)
+    plan_request(
+        mode=mode, model_part=model_part, classes=classes, roi_subset=roi_subset,
+        robust_crop=robust_crop, body_seg=body_seg, force_split=force_split,
+        probabilities=probabilities,
+    )
+
+
 def run(
     *,
     image_path: PathLike,
@@ -82,7 +167,7 @@ def run(
     force_split: bool = False,
     probabilities: bool = False,
     overwrite: bool = False,
-    precision: Precision = PRECISION,
+    precision: Precision = CT_PRECISION,
 ) -> RunResult:
     """Segment a CT and write ``mask.nii.gz`` with global labels on the input grid.
 
@@ -116,7 +201,8 @@ def run(
         force_split: Split into three overlapping z slabs even for smaller volumes.
         probabilities: Also write ``probabilities.npz`` (float32 local-label
             probabilities on the model reader's grid) and ``probabilities.pkl`` (its
-            nnU-Net geometry and crop properties). Needs one model and no crop.
+            nnU-Net geometry and crop properties). Needs one model and no crop or
+            ``force_split``.
         overwrite: Replace existing outputs; an output may never be the input or a
             model file.
         precision: ``source-fp32`` (default) follows the pinned PyTorch CPU float32
@@ -128,7 +214,7 @@ def run(
         ``mask`` and, with ``probabilities``, ``probabilities`` and
         ``probability_properties``. The mask artifact is a ``label_map`` on
         ``image_path``'s grid whose labels are the classes the run can write (all
-        117, or the ``classes`` or ``roi_subset`` structures).
+        117, or the ``classes``, ``model_part`` or ``roi_subset`` structures).
 
     Raises:
         InvalidInputError: Invalid options, CT or output paths; checked before weights
@@ -168,7 +254,7 @@ class TotalSegmentatorModel:
         self,
         *,
         weights_path: PathLike | None = None,
-        precision: Precision = PRECISION,
+        precision: Precision = CT_PRECISION,
     ) -> None:
         """Resolve (downloading if omitted) the weights folder; networks load lazily."""
         from totalsegmentator_mlx.engine import Networks
@@ -231,7 +317,7 @@ class TotalSegmentatorModel:
 def load_model(
     *,
     weights_path: PathLike | None = None,
-    precision: Precision = PRECISION,
+    precision: Precision = CT_PRECISION,
 ) -> TotalSegmentatorModel:
     """Load TotalSegmentator once to segment several CTs, or for a MedMLX cohort.
 
@@ -256,12 +342,21 @@ def _case(
     overwrite: bool,
 ) -> tuple[Request, dict[str, Path]]:
     """Check one CT's arguments and output targets without weights or MLX."""
-    from totalsegmentator_mlx.pipeline import check_request
+    from totalsegmentator_mlx.pipeline import load_request, plan_request
 
-    image = input_file("image_path", image_path)
-    request = check_request(
-        image, classes=classes, mode=mode, model_part=model_part, roi_subset=roi_subset,
+    # Validate pure options before touching the filesystem or reading the scan.
+    plan = plan_request(
+        mode=mode, model_part=model_part, classes=classes, roi_subset=roi_subset,
         robust_crop=robust_crop, body_seg=body_seg, force_split=force_split,
+        probabilities=probabilities,
+    )
+    image = input_file("image_path", image_path)
+    request = load_request(
+        image,
+        plan,
+        mode=mode,
+        filter_labels=plan[2] is not None or classes is not None,
+        force_split=force_split,
         probabilities=probabilities,
     )
     targets = output_targets(output_dir, OUTPUT_FILES, overwrite=overwrite, inputs=[image])
@@ -275,16 +370,23 @@ def _segment(
     revision: str | None,
     networks: Networks,
     *,
-    precision: Precision = PRECISION,
+    precision: Precision = CT_PRECISION,
 ) -> RunResult:
     """Admit the models, segment, then publish this run's files together."""
     from totalsegmentator_mlx.pipeline import check_models, run_request
 
-    check_models(request, folder, list(targets.values()))
+    check_models(request.task_ids, folder, list(targets.values()), crop_task=request.crop_task)
     labels, prediction = run_request(request, folder, networks)
-    return publish_result(
+    result = publish_result(
         labels, prediction, targets, request.selected, request.mode, revision, precision,
     )
+    images = _CAPTURE.get()
+    if images is not None:
+        from totalsegmentator_mlx.geometry import load_ct, published_labels
+
+        images[request.image.path.resolve()] = load_ct(request.image)
+        images[targets["mask"].resolve()] = published_labels(labels)
+    return result
 
 
 def publish_result(

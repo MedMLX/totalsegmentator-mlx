@@ -1,5 +1,6 @@
 """Runner argument rejection, publication atomicity, cleanup, and label-merge invariants."""
 
+import json
 import os
 from pathlib import Path
 from typing import Literal, NoReturn, cast
@@ -11,6 +12,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.volumes import save_nifti
+from nifti_io import load_nifti
 from numpy.typing import NDArray
 
 from totalsegmentator_mlx import engine, medmlx, run, run_batch
@@ -18,6 +20,7 @@ from totalsegmentator_mlx.labels import LABELS, PART_LABELS
 from totalsegmentator_mlx.localization import clean_body, localization_mask
 from totalsegmentator_mlx.models import Mode, Precision, model_labels
 from totalsegmentator_mlx.output import merge_part
+from totalsegmentator_mlx.pipeline import check_request, plan_request
 
 
 @pytest.mark.parametrize("fault", ["identity", "labels", "weights"])
@@ -46,6 +49,7 @@ def test_model_admission_fails_before_input(
         "unknown_mode",
         "unknown_precision",
         "string_boolean",
+        "wrong_part",
         "existing_output",
         "before_download",
     ],
@@ -79,6 +83,11 @@ def test_segment_rejects_bad_arguments(
         precision = "fast-bf16"
     elif problem == "string_boolean":
         overwrite = cast(bool, "false")
+    elif problem == "wrong_part":
+        with pytest.raises(InvalidInputError, match=r"ribs.*liver"):
+            run(image_path=image, output_dir=output, model_part="ribs",
+                classes=["rib_left_1", "liver"])
+        return
     elif problem == "existing_output":
         output.mkdir()
         (output / "mask.nii.gz").write_bytes(b"previous")
@@ -454,3 +463,231 @@ def test_clean_body_and_localization_mask_match_upstream_thresholds() -> None:
     np.testing.assert_array_equal(mask, cleaned == 2)
     all_fg = localization_mask(cleaned, None)
     np.testing.assert_array_equal(all_fg, cleaned > 0)
+
+
+@pytest.mark.parametrize(
+    ("mode", "model_part"),
+    [("fast", None), ("coarse", None), ("standard", "organs")],
+)
+def test_plan_request_rejects_force_split_with_probabilities_before_io(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: Mode,
+    model_part: str | None,
+) -> None:
+    """Reject force_split with probabilities in pure planning before any scan or weights I/O."""
+
+    def fail_download(model_id: str, **_options: object) -> NoReturn:
+        raise AssertionError(f"downloaded {model_id} before rejecting force_split+probabilities")
+
+    def fail_read(*_args: object, **_kwargs: object) -> NoReturn:
+        raise AssertionError("read scan before rejecting force_split+probabilities")
+
+    monkeypatch.setattr("medmlx_core.weights.weights_dir", fail_download)
+    monkeypatch.setattr("totalsegmentator_mlx.pipeline.read_volume", fail_read)
+
+    with pytest.raises(InvalidInputError, match="force_split"):
+        plan_request(mode=mode, model_part=model_part, force_split=True, probabilities=True)
+
+    with pytest.raises(InvalidInputError, match="force_split"):
+        medmlx.validate_arguments(
+            mode=mode,
+            model_part=model_part,
+            classes=None,
+            roi_subset=None,
+            robust_crop=False,
+            body_seg=False,
+            force_split=True,
+            probabilities=True,
+            precision="source-fp32",
+        )
+
+    missing = tmp_path / "missing.nii.gz"
+    with pytest.raises(InvalidInputError, match="force_split"):
+        check_request(
+            missing, mode=mode, model_part=model_part, force_split=True, probabilities=True
+        )
+
+    with pytest.raises(InvalidInputError, match="force_split"):
+        run(
+            image_path=missing,
+            output_dir=tmp_path / "out",
+            weights_path=None,
+            mode=mode,
+            model_part=model_part,
+            force_split=True,
+            probabilities=True,
+        )
+
+
+def _write_part_model(root: Path, task_id: int) -> None:
+    folder = root / str(task_id)
+    checkpoint = folder / "fold_0" / "checkpoint_final"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "weights.safetensors").touch()
+    (checkpoint / "state.json").write_text("{}")
+    (folder / "plans.json").write_text(json.dumps({"dataset_name": f"Dataset{task_id}_Test"}))
+    labels = {"background": 0, **{name: number for number, name in model_labels(task_id).items()}}
+    (folder / "dataset.json").write_text(
+        json.dumps({"channel_names": {"0": "CT"}, "labels": labels})
+    )
+
+
+def test_model_part_plans_and_publishes_part_global_labels(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restrict model_part label support to that part's global IDs while keeping local IDs."""
+    organs_local = model_labels(291)
+    assert organs_local == PART_LABELS[291]
+    assert set(organs_local) == set(range(1, len(organs_local) + 1))
+    expected_organs = {
+        number: name for number, name in LABELS.items() if name in organs_local.values()
+    }
+    task_ids, crop_task, roi, selected = plan_request(mode="standard", model_part="organs")
+    assert task_ids == (291,)
+    assert crop_task is None
+    assert roi is None
+    assert len(selected) == len(organs_local) == 24
+    assert selected == expected_organs
+
+    _, _, _, organs_liver = plan_request(
+        mode="standard", model_part="organs", classes=["liver"]
+    )
+    assert organs_liver == {
+        number: name for number, name in LABELS.items() if name == "liver"
+    }
+
+    ribs_local = model_labels(295)
+    assert ribs_local == PART_LABELS[295]
+    assert set(ribs_local) == set(range(1, len(ribs_local) + 1))
+    expected_ribs = {
+        number: name for number, name in LABELS.items() if name in ribs_local.values()
+    }
+    assert expected_ribs != ribs_local
+    ribs_tasks, _, _, ribs_selected = plan_request(mode="standard", model_part="ribs")
+    assert ribs_tasks == (295,)
+    assert ribs_selected == expected_ribs
+
+    first_rib_name = ribs_local[1]
+    first_rib_global = next(
+        number for number, name in LABELS.items() if name == first_rib_name
+    )
+    second_rib_name = ribs_local[2]
+    second_rib_global = next(
+        number for number, name in LABELS.items() if name == second_rib_name
+    )
+    _, _, _, ribs_single = plan_request(
+        mode="standard", model_part="ribs", classes=[first_rib_name]
+    )
+    assert ribs_single == {first_rib_global: first_rib_name}
+
+    with pytest.raises(InvalidInputError, match=r"organs.*rib_left_1"):
+        plan_request(mode="standard", model_part="organs", classes=["rib_left_1"])
+    with pytest.raises(InvalidInputError):
+        plan_request(mode="standard", model_part="organs", classes=["not_a_structure"])
+
+    # End-to-end check: model_part='ribs' remaps local 1 to its global ID and publishes only ribs.
+    weights_root = tmp_path / "weights"
+    _write_part_model(weights_root, 295)
+    ct_path = tmp_path / "ct.nii.gz"
+    save_nifti(
+        nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.int16), np.diag([1.5] * 3 + [1.0])),
+        ct_path,
+    )
+
+    def stub_load(
+        _folder: Path, _task_id: int, *, precision: Precision = "source-fp32"
+    ) -> _StubPredictor:
+        return _StubPredictor()
+
+    monkeypatch.setattr(engine, "load_predictor", stub_load)
+
+    full_part = run(
+        image_path=ct_path,
+        output_dir=tmp_path / "ribs_all",
+        weights_path=weights_root,
+        mode="standard",
+        model_part="ribs",
+    )
+    full_mask = np.asanyarray(load_nifti(full_part["outputs"]["mask"]).dataobj, dtype=np.uint8)
+    assert np.all(full_mask == first_rib_global)
+    full_labels = full_part["artifacts"]["mask"].get("labels")
+    assert full_labels is not None
+    assert {entry["value"]: entry["name"] for entry in full_labels} == expected_ribs
+
+    filtered_keep = run(
+        image_path=ct_path,
+        output_dir=tmp_path / "ribs_keep",
+        weights_path=weights_root,
+        mode="standard",
+        model_part="ribs",
+        classes=[first_rib_name],
+    )
+    keep_mask = np.asanyarray(load_nifti(filtered_keep["outputs"]["mask"]).dataobj, dtype=np.uint8)
+    assert np.all(keep_mask == first_rib_global)
+    keep_labels = filtered_keep["artifacts"]["mask"].get("labels")
+    assert keep_labels is not None
+    assert {entry["value"]: entry["name"] for entry in keep_labels} == {
+        first_rib_global: first_rib_name
+    }
+
+    filtered_drop = run(
+        image_path=ct_path,
+        output_dir=tmp_path / "ribs_drop",
+        weights_path=weights_root,
+        mode="standard",
+        model_part="ribs",
+        classes=[second_rib_name],
+    )
+    drop_mask = np.asanyarray(load_nifti(filtered_drop["outputs"]["mask"]).dataobj, dtype=np.uint8)
+    assert np.all(drop_mask == 0)
+    drop_labels = filtered_drop["artifacts"]["mask"].get("labels")
+    assert drop_labels is not None
+    assert {entry["value"]: entry["name"] for entry in drop_labels} == {
+        second_rib_global: second_rib_name
+    }
+
+
+
+@pytest.mark.parametrize(
+    ("classes", "loaded", "kept"),
+    [
+        (["rib_left_1"], [295], True),
+        (["heart", "gluteus_maximus_left"], [293, 294, 295], False),
+        (["spleen", "rib_left_1"], [291, 292, 293, 294, 295], True),
+    ],
+)
+def test_class_filter_skips_only_leading_parts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    classes: list[str],
+    loaded: list[int],
+    kept: bool,
+) -> None:
+    """Run every part after the first kept label, since later parts can overwrite it."""
+    weights_root = tmp_path / "weights"
+    for task_id in (291, 292, 293, 294, 295):
+        _write_part_model(weights_root, task_id)
+    ct_path = tmp_path / "ct.nii.gz"
+    save_nifti(
+        nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.int16), np.diag([1.5] * 3 + [1.0])),
+        ct_path,
+    )
+    calls: list[int] = []
+
+    def stub_load(
+        _folder: Path, task_id: int, *, precision: Precision = "source-fp32"
+    ) -> _StubPredictor:
+        calls.append(task_id)
+        return _StubPredictor()
+
+    monkeypatch.setattr(engine, "load_predictor", stub_load)
+    result = run(
+        image_path=ct_path, output_dir=tmp_path / "out", weights_path=weights_root,
+        mode="standard", classes=classes,
+    )
+    assert calls == loaded
+    # Every stub predicts its first local label; the ribs part writes last.
+    rib = next(number for number, name in LABELS.items() if name == "rib_left_1")
+    mask = np.asanyarray(load_nifti(result["outputs"]["mask"]).dataobj, dtype=np.uint8)
+    assert np.all(mask == (rib if kept else 0))

@@ -83,17 +83,25 @@ def test_mr_rejects_invalid_arguments_before_download(
     monkeypatch: pytest.MonkeyPatch,
     problem: str,
 ) -> None:
-    """Reject bad totalsegmentator-mr arguments before touching weights or MLX."""
+    """Reject bad totalsegmentator-mr arguments before reading the scan, MLX or weights."""
 
-    def fail_download(model_id: str, **options: object) -> NoReturn:
+    def fail_download(model_id: str, **_options: object) -> NoReturn:
         raise AssertionError(f"downloaded {model_id} before validating arguments")
 
+    def fail_weights(*_args: object, **_kwargs: object) -> NoReturn:
+        raise AssertionError("resolved weights before validating MR arguments")
+
+    def fail_mlx() -> NoReturn:
+        raise AssertionError("imported MLX before validating MR arguments")
+
+    def fail_read(*_args: object, **_kwargs: object) -> NoReturn:
+        raise AssertionError("read scan before validating MR arguments")
+
     monkeypatch.setattr("medmlx_core.weights.weights_dir", fail_download)
-    mri = tmp_path / "mri.nii.gz"
-    save_nifti(
-        nib.Nifti1Image(np.zeros((8, 8, 8), dtype=np.float32), np.diag([1.5, 1.5, 1.5, 1.0])),
-        mri,
-    )
+    monkeypatch.setattr(subtasks, "cached_model_folder", fail_weights)
+    monkeypatch.setattr(subtasks, "import_mlx", fail_mlx)
+    monkeypatch.setattr(subtasks, "read_volume", fail_read)
+
     mode: Mode = "standard"
     classes: list[str] | str | None = None
     roi_subset: list[str] | None = None
@@ -107,24 +115,36 @@ def test_mr_rejects_invalid_arguments_before_download(
     else:
         classes = "liver"
 
-    root = tmp_path / "weights"
-    for tid in (850, 851, 852):
-        _write_subtask_folder(
-            root,
-            tid,
-            channel_name="MR",
-            labels={"background": 0, **{v: k for k, v in subtasks.MR_LABELS.items()}},
-        )
-
     with pytest.raises(InvalidInputError):
         subtasks.run_mr(
-            image_path=mri,
+            image_path=tmp_path / "missing.nii.gz",
             output_dir=tmp_path / "out",
-            weights_path=root,
+            weights_path=None,
             mode=mode,
             classes=classes,
             roi_subset=roi_subset,
         )
+
+
+def test_mr_model_rejects_invalid_classes_before_reading_scan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loaded TotalSegmentatorMRModel rejects invalid classes before reading the scan."""
+    root = tmp_path / "weights"
+    root.mkdir()
+
+    def fail_read(*_args: object, **_kwargs: object) -> NoReturn:
+        raise AssertionError("read scan before validating MR classes")
+
+    with subtasks.load_mr(weights_path=root) as model:
+        monkeypatch.setattr(subtasks, "read_volume", fail_read)
+        with pytest.raises(InvalidInputError, match="canonical"):
+            model.run(
+                image_path=tmp_path / "missing.nii.gz",
+                output_dir=tmp_path / "out",
+                classes=["not_an_organ"],
+            )
 
 
 def test_mr_standard_merges_two_parts_and_filters_classes(

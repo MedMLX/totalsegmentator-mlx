@@ -32,7 +32,7 @@ from totalsegmentator_mlx.geometry import (
 from totalsegmentator_mlx.imageio import save_nifti
 from totalsegmentator_mlx.medmlx import OUTPUT_FILES, RunResult, publish_result
 from totalsegmentator_mlx.models import (
-    PRECISION,
+    CT_PRECISION,
     TASK_SPACING,
     Mode,
     Precision,
@@ -109,7 +109,7 @@ def run_batch(
     *, image_paths: Sequence[PathLike], output_dirs: Sequence[PathLike],
     weights_path: PathLike | None = None, classes: Sequence[str] | None = None,
     mode: Mode = "standard", model_part: str | None = None, force_split: bool = False,
-    precision: Precision = PRECISION, overwrite: bool = False,
+    precision: Precision = CT_PRECISION, overwrite: bool = False,
     workspace_dir: PathLike | None = None,
 ) -> list[RunResult]:
     """Segment a cohort in model order and return one result per input CT.
@@ -137,19 +137,22 @@ def run_batch(
             path, classes=classes, mode=mode, model_part=model_part, force_split=force_split,
         )
 
-    requests = [admit(path) for path in inputs]
-    task_ids, selected = requests[0].task_ids, requests[0].selected
-    if weights_path is None:
-        import_mlx()
-    root = weights_folder("totalsegmentator", weights_path)
-    check_models(requests[0], root, [path for group in outputs for path in group.values()])
-    revision = weights_revision(root)
     with TemporaryDirectory(prefix="totalsegmentator-", dir=workspace_dir) as workspace:
         base = Path(workspace)
-        staged: list[_Case] = []
-        for index, (req, target) in enumerate(zip(requests, outputs, strict=True)):
-            staged.append(_stage(req, target, base / str(index)))
-        requests.clear()
+        # Stage one scan at a time. Only the task plan and restoration grids
+        # survive staging, and all inputs must validate before any download.
+        first = admit(inputs[0])
+        task_ids, selected = first.task_ids, first.selected
+        staged = [_stage(first, outputs[0], base / "0")]
+        del first
+        for index in range(1, len(inputs)):
+            staged.append(_stage(admit(inputs[index]), outputs[index], base / str(index)))
+
+        if weights_path is None:
+            import_mlx()
+        root = weights_folder("totalsegmentator", weights_path)
+        check_models(task_ids, root, [path for group in outputs for path in group.values()])
+        revision = weights_revision(root)
         networks = Networks(retain=False, precision=precision)
         try:
             for task in task_ids:

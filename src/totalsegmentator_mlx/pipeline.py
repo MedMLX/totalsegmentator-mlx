@@ -38,6 +38,7 @@ from totalsegmentator_mlx.models import (
     TASK_SPACING,
     Mode,
     model_folder,
+    model_labels,
     select_labels,
     select_models,
     validate_models,
@@ -103,6 +104,19 @@ def _infer_parts(
     return combined, prediction
 
 
+def _from_first_kept_part(task_ids: tuple[int, ...], kept: dict[int, str]) -> tuple[int, ...]:
+    """Drop leading parts that predict none of the labels a class filter keeps.
+
+    Later parts overwrite earlier nonzero labels and the filter zeroes every label
+    outside ``kept``, so such a part cannot change the filtered result.
+    """
+    names = set(kept.values())
+    for index, task_id in enumerate(task_ids):
+        if names.intersection(model_labels(task_id).values()):
+            return task_ids[index:]
+    return task_ids
+
+
 def _segment_grid(
     source: nib.Nifti1Image,
     root: Path,
@@ -111,16 +125,20 @@ def _segment_grid(
     *,
     force_split: bool,
     probabilities: bool,
+    kept: dict[int, str] | None = None,
 ) -> tuple[nib.Nifti1Image, NiftiPrediction | None]:
     """Run models sharing one spacing and restore uint8 labels to the source grid.
 
     The CT is reoriented to RAS, resampled to the models' isotropic grid,
     split into slabs when required, merged in model order and restored with
-    nearest-neighbor labels to the source shape, affine and header.
+    nearest-neighbor labels to the source shape, affine and header. When a class
+    filter keeps only ``kept``, leading parts that predict none of those labels are
+    skipped; the slab split still follows the full ``task_ids``.
     """
     _log.info("Preparing CT")
     canonical = canonical_ct(source)
-    first_task = task_ids[0]
+    run_ids = task_ids if kept is None else _from_first_kept_part(task_ids, kept)
+    first_task = run_ids[0]
     spacing = TASK_SPACING[first_task]
 
     @measure_stage("preprocessing")
@@ -147,7 +165,7 @@ def _segment_grid(
         preparation = nullcontext(prepare())
     with preparation as (prepared, slabs):
         combined, prediction = _infer_parts(
-            slabs, root, task_ids, networks, probabilities=probabilities
+            slabs, root, run_ids, networks, probabilities=probabilities
         )
     labels = join_slabs(combined, prepared.shape)
     if task_ids == (BODY_MODEL,):
@@ -193,6 +211,96 @@ def _names(name: str, value: Sequence[str] | None) -> list[str] | None:
     return [str(item) for item in names]
 
 
+type RequestPlan = tuple[tuple[int, ...], int | None, dict[int, str] | None, dict[int, str]]
+
+
+def plan_request(
+    *,
+    mode: Mode = "standard",
+    model_part: str | None = None,
+    classes: Sequence[str] | None = None,
+    roi_subset: Sequence[str] | None = None,
+    robust_crop: bool = False,
+    body_seg: bool = False,
+    force_split: bool = False,
+    probabilities: bool = False,
+) -> RequestPlan:
+    """Select the networks and output labels using only the requested options."""
+    flags = {
+        "robust_crop": robust_crop,
+        "body_seg": body_seg,
+        "force_split": force_split,
+        "probabilities": probabilities,
+    }
+    for name, flag in flags.items():
+        if not isinstance(cast(object, flag), bool):
+            raise InvalidInputError(f"{name} must be true or false")
+    roi_names = _names("roi_subset", roi_subset)
+    roi = None if roi_names is None else select_labels(roi_names)
+    if roi is not None and (classes is not None or model_part is not None or body_seg):
+        raise InvalidInputError(
+            "roi_subset cannot be combined with classes, model_part or body_seg"
+        )
+    if robust_crop and roi is None:
+        raise InvalidInputError("robust_crop requires roi_subset")
+    task_ids = select_models(mode, model_part, roi)
+    crop_task = None
+    if roi is not None:
+        crop_task = QUALITY_MODELS["fast" if robust_crop else "coarse"]
+    elif body_seg:
+        crop_task = BODY_MODEL
+    if probabilities and (len(task_ids) != 1 or crop_task is not None):
+        raise InvalidInputError(
+            "probabilities require one model (fast, coarse or one model_part) and no crop"
+        )
+    if probabilities and force_split:
+        raise InvalidInputError("probabilities cannot be combined with force_split")
+    class_names = _names("classes", classes)
+    if roi is not None:
+        selected = roi
+    elif model_part is not None:
+        # Restrict support to the selected part's canonical names while keeping global output IDs.
+        part_names = tuple(model_labels(task_ids[0]).values())
+        selected = select_labels(part_names if class_names is None else class_names)
+        if class_names is not None:
+            missing = set(selected.values()).difference(part_names)
+            if missing:
+                raise InvalidInputError(
+                    f"model_part={model_part!r} does not predict: {', '.join(sorted(missing))}"
+                )
+    else:
+        selected = select_labels(class_names)
+    return task_ids, crop_task, roi, selected
+
+
+def load_request(
+    image_path: Path,
+    plan: RequestPlan,
+    *,
+    mode: Mode,
+    filter_labels: bool,
+    force_split: bool,
+    probabilities: bool,
+) -> Request:
+    """Read and admit ``image_path`` for an already-planned segmentation request."""
+    if not image_path.name.lower().endswith((".nii", ".nii.gz")):
+        raise InvalidInputError(f"image_path must be a .nii or .nii.gz file: {image_path}")
+    with measure_stage("preprocessing"):
+        image = read_volume(image_path, role="image_path", dtype=None)
+    task_ids, crop_task, roi, selected = plan
+    return Request(
+        image=image,
+        mode=mode,
+        task_ids=task_ids,
+        crop_task=crop_task,
+        roi=roi,
+        selected=selected,
+        filter_labels=filter_labels,
+        force_split=force_split,
+        probabilities=probabilities,
+    )
+
+
 def check_request(
     image_path: Path,
     *,
@@ -213,60 +321,31 @@ def check_request(
     Raises:
         InvalidInputError: Invalid options or booleans, or an unreadable or non-NIfTI CT.
     """
-    flags = {
-        "robust_crop": robust_crop,
-        "body_seg": body_seg,
-        "force_split": force_split,
-        "probabilities": probabilities,
-    }
-    for name, flag in flags.items():
-        if not isinstance(cast(object, flag), bool):
-            raise InvalidInputError(f"{name} must be true or false")
-    if not image_path.name.lower().endswith((".nii", ".nii.gz")):
-        raise InvalidInputError(f"image_path must be a .nii or .nii.gz file: {image_path}")
-    with measure_stage("preprocessing"):
-        image = read_volume(image_path, role="image_path", dtype=None)
-    roi_names = _names("roi_subset", roi_subset)
-    roi = None if roi_names is None else select_labels(roi_names)
-    if roi is not None and (classes is not None or model_part is not None or body_seg):
-        raise InvalidInputError(
-            "roi_subset cannot be combined with classes, model_part or body_seg"
-        )
-    if robust_crop and roi is None:
-        raise InvalidInputError("robust_crop requires roi_subset")
-    task_ids = select_models(mode, model_part, roi)
-    crop_task = None
-    if roi is not None:
-        crop_task = QUALITY_MODELS["fast" if robust_crop else "coarse"]
-    elif body_seg:
-        crop_task = BODY_MODEL
-    if probabilities and (len(task_ids) != 1 or crop_task is not None):
-        raise InvalidInputError(
-            "probabilities require one model (fast, coarse or one model_part) and no crop"
-        )
-    selected = roi if roi is not None else select_labels(_names("classes", classes))
-    return Request(
-        image=image,
+    plan = plan_request(
+        mode=mode, model_part=model_part, classes=classes, roi_subset=roi_subset,
+        robust_crop=robust_crop, body_seg=body_seg, force_split=force_split,
+        probabilities=probabilities,
+    )
+    return load_request(
+        image_path,
+        plan,
         mode=mode,
-        task_ids=task_ids,
-        crop_task=crop_task,
-        roi=roi,
-        selected=selected,
-        filter_labels=roi is not None or classes is not None,
+        filter_labels=plan[2] is not None or classes is not None,
         force_split=force_split,
         probabilities=probabilities,
     )
 
 
-def check_models(request: Request, root: Path, outputs: Sequence[Path]) -> None:
+def check_models(
+    task_ids: tuple[int, ...], root: Path, outputs: Sequence[Path], *, crop_task: int | None = None,
+) -> None:
     """Admit the request's model folders and keep ``outputs`` off their files.
 
     Raises:
         AssetNotReadyError: A required converted model is missing or mismatched.
         InvalidInputError: An output is one of the model files.
     """
-    task_ids = request.task_ids
-    validate_models(root, task_ids if request.crop_task is None else (request.crop_task, *task_ids))
+    validate_models(root, task_ids if crop_task is None else (crop_task, *task_ids))
     filenames = (
         "plans.json",
         "dataset.json",
@@ -316,6 +395,7 @@ def run_request(
         ModelExecutionError: Metal is unavailable or a restored grid or label map is invalid.
     """
     task_ids, crop_task, roi = request.task_ids, request.crop_task, request.roi
+    kept = request.selected if request.filter_labels else None
     source = load_ct(request.image)
     prediction: NiftiPrediction | None = None
     if crop_task is None:
@@ -326,6 +406,7 @@ def run_request(
             networks,
             force_split=request.force_split,
             probabilities=request.probabilities,
+            kept=kept,
         )
     else:
         _log.info("Localizing body" if roi is None else "Localizing ROI subset")
@@ -346,6 +427,7 @@ def run_request(
                 networks,
                 force_split=request.force_split,
                 probabilities=False,
+                kept=kept,
             )
             labels = np.zeros(source.shape, dtype=np.uint8)
             labels[box] = np.asanyarray(part.dataobj)
