@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, Self, TypedDict
 
 import nibabel as nib
 import numpy as np
@@ -590,11 +591,27 @@ def _validate_subtask_folder(
 
 
 class _SubtaskNetworks:
-    """Fold-0 Metal predictors for TotalSegmentator subtasks."""
+    """One task's model folder and its fold-0 Metal predictors.
 
-    def __init__(self, *, retain: bool, precision: Precision) -> None:
+    Networks load on first use. ``retain`` keeps them until :meth:`close`; otherwise
+    each is released after its prediction.
+    """
+
+    def __init__(
+        self,
+        model_id: str,
+        *,
+        weights_path: PathLike | None,
+        precision: Precision,
+        retain: bool,
+    ) -> None:
+        check_precision(precision)
+        if weights_path is None:
+            import_mlx()
+        self.folder = cached_model_folder(model_id, weights_path)
+        self.revision = weights_revision(self.folder)
+        self.precision: Precision = precision
         self._retain = retain
-        self._precision: Precision = precision
         self._loaded: dict[tuple[Path, str, float], ModelFolderPredictor] = {}
 
     def predict(
@@ -609,8 +626,8 @@ class _SubtaskNetworks:
         from nnunet_mlx import ModelFolderPredictor, load_model_bundle
         from nnunet_mlx.runtime import runtime_info
 
-        if self._precision not in PRECISIONS:
-            raise ModelExecutionError(f"Unsupported inference precision {self._precision!r}")
+        if self.precision not in PRECISIONS:
+            raise ModelExecutionError(f"Unsupported inference precision {self.precision!r}")
         if runtime_info().backend != "metal":
             raise ModelExecutionError("TotalSegmentator requires an Apple Metal GPU")
         profile = SOURCE_PROFILE if task_id in (297, 298, 300) else SUBTASK_SOURCE_PROFILE
@@ -624,7 +641,7 @@ class _SubtaskNetworks:
                         configuration=configuration,
                         folds=[0],
                         source_profile=profile,
-                        precision=self._precision,
+                        precision=self.precision,
                     )
                     if bundle.mirroring_axes:
                         bundle = replace(bundle, mirroring_axes=())
@@ -842,31 +859,60 @@ def _predict_spec_image(
     return source_labels(full, source)
 
 
-def _run_spec_with_networks(
+def _segment_spec(
     spec: SubtaskSpec,
     source: nib.Nifti1Image,
     targets: dict[str, Path],
-    root: Path,
-    revision: str | None,
     networks: _SubtaskNetworks,
     *,
-    precision: Precision,
+    mode: BodyMode = "standard",
 ) -> SubtaskRunResult:
-    _validate_spec_folders(spec, root)
-    result = _predict_spec_image(spec, source, root, networks)
+    """Check ``spec``'s model folders, segment one read scan and publish its mask."""
+    _validate_spec_folders(spec, networks.folder)
+    result = _predict_spec_image(spec, source, networks.folder, networks)
     return _publish_subtask(
         result,
         targets,
         spec.labels,
         spec.labels,
         task_name=spec.task_name,
-        mode="standard",
-        revision=revision,
-        precision=precision,
+        mode=mode,
+        revision=networks.revision,
+        precision=networks.precision,
     )
 
 
-class SubtaskModel:
+class _LoadedModel:
+    """Networks kept loaded across scans until :meth:`close`."""
+
+    def __init__(
+        self, model_id: str, *, name: str, weights_path: PathLike | None, precision: Precision
+    ) -> None:
+        self._name = name
+        self._loaded: _SubtaskNetworks | None = _SubtaskNetworks(
+            model_id, weights_path=weights_path, precision=precision, retain=True
+        )
+
+    def _networks(self) -> _SubtaskNetworks:
+        """Return the networks, or raise ``RuntimeError`` once the model is closed."""
+        if self._loaded is None:
+            raise RuntimeError(f"{self._name} model is closed")
+        return self._loaded
+
+    def close(self) -> None:
+        """Release retained networks and MLX cache."""
+        if self._loaded is not None:
+            self._loaded.close()
+            self._loaded = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
+class SubtaskModel(_LoadedModel):
     """Reusable TotalSegmentator subtask model keeping Metal weights resident across scans."""
 
     def __init__(
@@ -876,14 +922,10 @@ class SubtaskModel:
         weights_path: PathLike | None = None,
         precision: Precision = PRECISION,
     ) -> None:
-        check_precision(precision)
+        super().__init__(
+            spec.model_id, name=spec.label, weights_path=weights_path, precision=precision
+        )
         self._spec = spec
-        self._precision: Precision = precision
-        if weights_path is None:
-            import_mlx()
-        self._folder = cached_model_folder(spec.model_id, weights_path)
-        self._revision = weights_revision(self._folder)
-        self._networks: _SubtaskNetworks | None = _SubtaskNetworks(retain=True, precision=precision)
 
     def run(
         self,
@@ -893,26 +935,9 @@ class SubtaskModel:
         overwrite: bool = False,
     ) -> SubtaskRunResult:
         """Segment one scan with the loaded subtask networks."""
-        networks = self._networks
-        if networks is None:
-            raise RuntimeError(f"{self._spec.label} model is closed")
+        networks = self._networks()
         source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
-        return _run_spec_with_networks(
-            self._spec, source, targets, self._folder, self._revision, networks,
-            precision=self._precision,
-        )
-
-    def close(self) -> None:
-        """Release retained networks and MLX cache."""
-        if self._networks is not None:
-            self._networks.close()
-            self._networks = None
-
-    def __enter__(self) -> SubtaskModel:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.close()
+        return _segment_spec(self._spec, source, targets, networks)
 
 
 def _select_mr_labels(names: Sequence[str] | None) -> dict[int, str]:
@@ -1016,11 +1041,9 @@ def _mr_options(
     return roi, selected, task_ids
 
 
-def _run_mr_with_networks(
+def _segment_mr(
     source: nib.Nifti1Image,
     targets: dict[str, Path],
-    root: Path,
-    revision: str | None,
     networks: _SubtaskNetworks,
     *,
     mode: Mode,
@@ -1028,8 +1051,8 @@ def _run_mr_with_networks(
     selected: dict[int, str],
     task_ids: tuple[int, ...],
     filter_labels: bool,
-    precision: Precision,
 ) -> SubtaskRunResult:
+    root = networks.folder
     spacing = 1.5 if mode == "standard" else (3.0 if mode == "fast" else 6.0)
     part_remaps: dict[int, dict[int, int]] = {
         850: {i: i for i in range(1, 30)},
@@ -1082,11 +1105,12 @@ def _run_mr_with_networks(
 
     return _publish_subtask(
         result, targets, selected, MR_LABELS,
-        task_name="total_mr", mode=mode, revision=revision, precision=precision,
+        task_name="total_mr", mode=mode, revision=networks.revision,
+        precision=networks.precision,
     )
 
 
-class TotalSegmentatorMRModel:
+class TotalSegmentatorMRModel(_LoadedModel):
     """TotalSegmentator MRI model keeping networks resident across sequential MRI scans."""
 
     def __init__(
@@ -1095,13 +1119,10 @@ class TotalSegmentatorMRModel:
         weights_path: PathLike | None = None,
         precision: Precision = PRECISION,
     ) -> None:
-        check_precision(precision)
-        self._precision: Precision = precision
-        if weights_path is None:
-            import_mlx()
-        self._folder = cached_model_folder("totalsegmentator-mr", weights_path)
-        self._revision = weights_revision(self._folder)
-        self._networks: _SubtaskNetworks | None = _SubtaskNetworks(retain=True, precision=precision)
+        super().__init__(
+            "totalsegmentator-mr", name="TotalSegmentator MRI",
+            weights_path=weights_path, precision=precision,
+        )
 
     def run(
         self,
@@ -1114,36 +1135,13 @@ class TotalSegmentatorMRModel:
         overwrite: bool = False,
     ) -> SubtaskRunResult:
         """Segment one MRI scan with the loaded TotalSegmentator MRI networks."""
-        networks = self._networks
-        if networks is None:
-            raise RuntimeError("TotalSegmentator MRI model is closed")
+        networks = self._networks()
         roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
         source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
-        return _run_mr_with_networks(
-            source,
-            targets,
-            self._folder,
-            self._revision,
-            networks,
-            mode=mode,
-            roi=roi,
-            selected=selected,
-            task_ids=task_ids,
+        return _segment_mr(
+            source, targets, networks, mode=mode, roi=roi, selected=selected, task_ids=task_ids,
             filter_labels=roi is not None or classes is not None,
-            precision=self._precision,
         )
-
-    def close(self) -> None:
-        """Release retained networks and MLX cache."""
-        if self._networks is not None:
-            self._networks.close()
-            self._networks = None
-
-    def __enter__(self) -> TotalSegmentatorMRModel:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.close()
 
 
 def run_mr(
@@ -1165,26 +1163,13 @@ def run_mr(
     check_precision(precision)
     roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
-    if weights_path is None:
-        import_mlx()
-    folder = cached_model_folder("totalsegmentator-mr", weights_path)
-    networks = _SubtaskNetworks(retain=False, precision=precision)
-    try:
-        return _run_mr_with_networks(
-            source,
-            targets,
-            folder,
-            weights_revision(folder),
-            networks,
-            mode=mode,
-            roi=roi,
-            selected=selected,
-            task_ids=task_ids,
+    with closing(_SubtaskNetworks(
+        "totalsegmentator-mr", weights_path=weights_path, precision=precision, retain=False
+    )) as networks:
+        return _segment_mr(
+            source, targets, networks, mode=mode, roi=roi, selected=selected, task_ids=task_ids,
             filter_labels=roi is not None or classes is not None,
-            precision=precision,
         )
-    finally:
-        networks.close()
 
 
 def load_mr(
@@ -1718,7 +1703,7 @@ def _body_spec_for_mode(modality: Literal["CT", "MRI"], mode: BodyMode) -> Subta
     )
 
 
-class BodySubtaskModel:
+class BodySubtaskModel(_LoadedModel):
     """Reusable TotalSegmentator body (CT or MRI) model supporting standard and fast modes."""
 
     def __init__(
@@ -1728,15 +1713,9 @@ class BodySubtaskModel:
         weights_path: PathLike | None = None,
         precision: Precision = PRECISION,
     ) -> None:
-        check_precision(precision)
+        model_id = _body_spec_for_mode(modality, "standard").model_id
+        super().__init__(model_id, name=model_id, weights_path=weights_path, precision=precision)
         self._modality: Literal["CT", "MRI"] = modality
-        self._precision: Precision = precision
-        self._model_id = "totalsegmentator-body" if modality == "CT" else "totalsegmentator-body-mr"
-        if weights_path is None:
-            import_mlx()
-        self._folder = cached_model_folder(self._model_id, weights_path)
-        self._revision = weights_revision(self._folder)
-        self._networks: _SubtaskNetworks | None = _SubtaskNetworks(retain=True, precision=precision)
 
     def run(
         self,
@@ -1747,69 +1726,10 @@ class BodySubtaskModel:
         overwrite: bool = False,
     ) -> SubtaskRunResult:
         """Segment body trunk and extremities in ``standard`` (1.5 mm) or ``fast`` (6 mm) mode."""
-        networks = self._networks
-        if networks is None:
-            raise RuntimeError(f"{self._model_id} model is closed")
+        networks = self._networks()
         spec = _body_spec_for_mode(self._modality, mode)
         source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
-        _validate_spec_folders(spec, self._folder)
-        result = _predict_spec_image(spec, source, self._folder, networks)
-        return _publish_subtask(
-            result,
-            targets,
-            spec.labels,
-            spec.labels,
-            task_name=spec.task_name,
-            mode=mode,
-            revision=self._revision,
-            precision=self._precision,
-        )
-
-    def close(self) -> None:
-        """Release retained networks and MLX cache."""
-        if self._networks is not None:
-            self._networks.close()
-            self._networks = None
-
-    def __enter__(self) -> BodySubtaskModel:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.close()
-
-
-def _run_body_modality(
-    modality: Literal["CT", "MRI"],
-    *,
-    image_path: PathLike,
-    output_dir: PathLike,
-    weights_path: PathLike | None = None,
-    mode: BodyMode = "standard",
-    overwrite: bool = False,
-    precision: Precision = PRECISION,
-) -> SubtaskRunResult:
-    check_precision(precision)
-    spec = _body_spec_for_mode(modality, mode)
-    source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
-    if weights_path is None:
-        import_mlx()
-    folder = cached_model_folder(spec.model_id, weights_path)
-    networks = _SubtaskNetworks(retain=False, precision=precision)
-    try:
-        _validate_spec_folders(spec, folder)
-        result = _predict_spec_image(spec, source, folder, networks)
-        return _publish_subtask(
-            result,
-            targets,
-            spec.labels,
-            spec.labels,
-            task_name=spec.task_name,
-            mode=mode,
-            revision=weights_revision(folder),
-            precision=precision,
-        )
-    finally:
-        networks.close()
+        return _segment_spec(spec, source, targets, networks, mode=mode)
 
 
 def run_body(
@@ -1827,8 +1747,8 @@ def run_body(
         image_path: Finite 3D NIfTI-1 or NIfTI-2 CT (``.nii`` or ``.nii.gz``) in
             Hounsfield units.
     """
-    return _run_body_modality(
-        "CT",
+    return _run_spec(
+        _body_spec_for_mode("CT", mode),
         image_path=image_path,
         output_dir=output_dir,
         weights_path=weights_path,
@@ -1861,8 +1781,8 @@ def run_body_mr(
     Args:
         image_path: Finite 3D NIfTI-1 or NIfTI-2 MRI (``.nii`` or ``.nii.gz``).
     """
-    return _run_body_modality(
-        "MRI",
+    return _run_spec(
+        _body_spec_for_mode("MRI", mode),
         image_path=image_path,
         output_dir=output_dir,
         weights_path=weights_path,
@@ -1901,21 +1821,17 @@ def _run_spec(
     image_path: PathLike,
     output_dir: PathLike,
     weights_path: PathLike | None = None,
+    mode: BodyMode = "standard",
     overwrite: bool = False,
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
+    """Segment one scan, reading it before weights are downloaded or loaded."""
     check_precision(precision)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
-    if weights_path is None:
-        import_mlx()
-    folder = cached_model_folder(spec.model_id, weights_path)
-    networks = _SubtaskNetworks(retain=False, precision=precision)
-    try:
-        return _run_spec_with_networks(
-            spec, source, targets, folder, weights_revision(folder), networks, precision=precision
-        )
-    finally:
-        networks.close()
+    with closing(_SubtaskNetworks(
+        spec.model_id, weights_path=weights_path, precision=precision, retain=False
+    )) as networks:
+        return _segment_spec(spec, source, targets, networks, mode=mode)
 
 
 def _make_runner(
