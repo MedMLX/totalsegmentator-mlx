@@ -10,7 +10,6 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
-from threading import RLock
 from typing import TYPE_CHECKING, Literal, Self, TypedDict
 
 import nibabel as nib
@@ -28,6 +27,7 @@ from medmlx_core.weights import model_folder as cached_model_folder
 from medmlx_core.weights import weights_revision
 from numpy.typing import NDArray
 
+from totalsegmentator_mlx.engine import runtime_lock
 from totalsegmentator_mlx.geometry import (
     Labels,
     canonical_ct,
@@ -55,7 +55,6 @@ if TYPE_CHECKING:
     from nnunet_mlx import ModelFolderPredictor
 
 SUBTASK_SOURCE_PROFILE = "nnunet-v2.8.1-default"
-_SUBTASK_LOCK = RLock()
 type ChannelName = Literal["CT", "MR", "CBCT"]
 type BodyMode = Literal["standard", "fast"]
 _BODY_MODES: tuple[BodyMode, ...] = ("standard", "fast")
@@ -590,6 +589,11 @@ def _validate_subtask_folder(
     return folder
 
 
+def _source_profile(task_id: int) -> str:
+    """Return the nnunet-mlx profile that runs a released model folder."""
+    return SOURCE_PROFILE if task_id in (297, 298, 300) else SUBTASK_SOURCE_PROFILE
+
+
 class _SubtaskNetworks:
     """One task's model folder and its fold-0 Metal predictors.
 
@@ -630,9 +634,8 @@ class _SubtaskNetworks:
             raise ModelExecutionError(f"Unsupported inference precision {self.precision!r}")
         if runtime_info().backend != "metal":
             raise ModelExecutionError("TotalSegmentator requires an Apple Metal GPU")
-        profile = SOURCE_PROFILE if task_id in (297, 298, 300) else SUBTASK_SOURCE_PROFILE
         key = (folder.resolve(), configuration, step_fraction)
-        with _SUBTASK_LOCK:
+        with runtime_lock:
             predictor = self._loaded.get(key)
             if predictor is None:
                 with measure_stage("loading"):
@@ -640,7 +643,7 @@ class _SubtaskNetworks:
                         folder,
                         configuration=configuration,
                         folds=[0],
-                        source_profile=profile,
+                        source_profile=_source_profile(task_id),
                         precision=self.precision,
                     )
                     if bundle.mirroring_axes:
@@ -663,7 +666,7 @@ class _SubtaskNetworks:
                     _clear_mlx()
 
     def close(self) -> None:
-        with _SUBTASK_LOCK:
+        with runtime_lock:
             self._loaded.clear()
             _clear_mlx()
 
@@ -736,6 +739,7 @@ def _publish_subtask(
     *,
     task_name: str,
     mode: str,
+    source_profile: str,
     revision: str | None,
     precision: Precision,
 ) -> SubtaskRunResult:
@@ -760,7 +764,7 @@ def _publish_subtask(
             "backend": "metal",
             "task": task_name,
             "mode": mode,
-            "source_profile": SUBTASK_SOURCE_PROFILE,
+            "source_profile": source_profile,
             "precision": precision,
             "folds": [0],
             "labels": [{"name": name, "value": number} for number, name in all_labels.items()],
@@ -877,6 +881,7 @@ def _segment_spec(
         spec.labels,
         task_name=spec.task_name,
         mode=mode,
+        source_profile=_source_profile(spec.task_ids[0]),
         revision=networks.revision,
         precision=networks.precision,
     )
@@ -1105,8 +1110,8 @@ def _segment_mr(
 
     return _publish_subtask(
         result, targets, selected, MR_LABELS,
-        task_name="total_mr", mode=mode, revision=networks.revision,
-        precision=networks.precision,
+        task_name="total_mr", mode=mode, source_profile=SUBTASK_SOURCE_PROFILE,
+        revision=networks.revision, precision=networks.precision,
     )
 
 
