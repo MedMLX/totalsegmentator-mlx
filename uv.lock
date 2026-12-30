@@ -240,7 +240,7 @@ wheels = [
 
 [[package]]
 name = "medmlx-core"
-version = "0.3.11"
+version = "0.3.13"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
@@ -248,9 +248,9 @@ dependencies = [
     { name = "numpy" },
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b6/cb/e65022d5aa540a4077536efe022738b8794188ca74be213763ed2df3399d/medmlx_core-0.3.11.tar.gz", hash = "sha256:3a387085f4b1d393d6a4255079e1ca8063eb0cc70ffa3b042cce364e1fd13df9", size = 187647, upload-time = "2026-12-24T20:28:28.147Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6f/f8/929c342417e1bb67567e41ad64a6c2a705e9667eef44ad4e221b43051d7b/medmlx_core-0.3.13.tar.gz", hash = "sha256:55fa34f7d569a9b952175babed083cf966e943b774165d89bbba5025f484cc35", size = 189364, upload-time = "2026-12-30T21:45:58.552Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/09/4a/5fb0b99bedc75fad4ba47de8a65ba2ec9190430ce5d5a846034d0de446b7/medmlx_core-0.3.11-py3-none-any.whl", hash = "sha256:4bced7258d849f32172ef3a361b0d1755f672df162e4ce972a41fb133f195863", size = 212706, upload-time = "2026-12-24T20:28:27.158Z" },
+    { url = "https://files.pythonhosted.org/packages/50/bb/611284c1180eadb81de205d95a8896c45d60f565b9ca4650049061a061c4/medmlx_core-0.3.13-py3-none-any.whl", hash = "sha256:9cf9617e5ca3ac0f321ec14101df19cc937c7e215479c73355e59268679e60a3", size = 214438, upload-time = "2026-12-30T21:45:57.339Z" },
 ]
 
 [package.optional-dependencies]
@@ -558,7 +558,7 @@ wheels = [
 
 [[package]]
 name = "totalsegmentator-mlx"
-version = "0.6.1"
+version = "0.6.2"
 source = { editable = "." }
 dependencies = [
     { name = "medmlx-core", extra = ["nifti"] },
@@ -580,7 +580,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.140,<7" },
-    { name = "medmlx-core", extras = ["nifti"], specifier = ">=0.3.9,<0.4" },
+    { name = "medmlx-core", extras = ["nifti"], specifier = ">=0.3.13,<0.4" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.32.5,<0.33" },
     { name = "nibabel", specifier = ">=5.3,<6" },
     { name = "nnunet-mlx", specifier = ">=0.13.0,<0.14" },

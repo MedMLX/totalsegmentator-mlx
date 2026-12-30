@@ -155,12 +155,12 @@ def test_batch_releases_source_before_next_decode(
         sources.append(weakref.ref(request.image.data))
         return request
 
-    def before_network(*args: object, **kwargs: object) -> Path:
+    def before_network(*args: object, **kwargs: object) -> tuple[Path, None]:
         assert len(sources) == 4 and all(ref() is None for ref in sources)
-        return model_root
+        return model_root, None
 
     monkeypatch.setattr(batch, "check_request", track)
-    monkeypatch.setattr(batch, "weights_folder", before_network)
+    monkeypatch.setattr(batch, "run_weights", before_network)
     inputs = [tmp_path / f"ct-{i}.nii.gz" for i in range(4)]
     for i, path in enumerate(inputs):
         data = np.full((8, 9, 10), i, dtype=np.int16)

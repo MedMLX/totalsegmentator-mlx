@@ -11,7 +11,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 import numpy as np
 from medmlx_core.declarations import EstimateImage, ModelDeclaration, physical_extent_mm
@@ -20,15 +20,18 @@ from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
 from medmlx_core.runtime import import_mlx
 from medmlx_core.timing import measure_stage
-from medmlx_core.weights import model_folder, weights_revision
+from medmlx_core.weights import model_folder as weights_folder
 
 from totalsegmentator_mlx.labels import LABELS
 from totalsegmentator_mlx.models import (
     CT_PRECISION,
+    MODEL_ID,
     SOURCE_PROFILE,
     Mode,
     Precision,
     check_precision,
+    missing_files,
+    run_weights,
 )
 
 if TYPE_CHECKING:
@@ -39,12 +42,13 @@ if TYPE_CHECKING:
     from totalsegmentator_mlx.pipeline import Request
 
 MODEL: ModelDeclaration = {
-    "id": "totalsegmentator",
+    "id": MODEL_ID,
     "label": "TotalSegmentator",
     "task": "segmentation",
     "run": "totalsegmentator_mlx.medmlx:run",
     "input_requirements": [{"images": {"image_path": {"modality": "CT", "units": "HU"}}}],
     "validate_arguments": "totalsegmentator_mlx.medmlx:validate_arguments",
+    "missing_cached_files": "totalsegmentator_mlx.medmlx:missing_cached_files",
     "estimate_peak_bytes": "totalsegmentator_mlx.medmlx:estimate_peak_bytes",
     "cohort": "totalsegmentator_mlx.medmlx:load_model",
     # Measured MLX peak for standard mode on a 768x768x101 abdominal CT; larger inputs need more.
@@ -153,6 +157,21 @@ def validate_arguments(
     )
 
 
+def missing_cached_files(*, arguments: Mapping[str, object]) -> tuple[str, ...]:
+    """Name the weight files a bound request needs that are not in place yet."""
+    from totalsegmentator_mlx.pipeline import plan_request, required_models
+
+    task_ids, crop_task, _, _ = plan_request(
+        mode=cast(Mode, arguments.get("mode", "standard")),
+        model_part=cast(str | None, arguments.get("model_part")),
+        roi_subset=cast(Sequence[str] | None, arguments.get("roi_subset")),
+        robust_crop=cast(bool, arguments.get("robust_crop", False)),
+        body_seg=cast(bool, arguments.get("body_seg", False)),
+    )
+    weights_path = cast(PathLike | None, arguments.get("weights_path"))
+    return missing_files(required_models(task_ids, crop_task), weights_path)
+
+
 def run(
     *,
     image_path: PathLike,
@@ -181,12 +200,13 @@ def run(
             Hounsfield units; meter and micron headers convert to millimeters, and
             unspecified units count as millimeters.
         output_dir: Folder for the outputs; created if missing.
-        weights_path: Root of the native dataset folders as published; omitted weights
-            download from MedMLX/totalsegmentator-mlx. Folders ``291``-``295`` serve
-            ``standard``, ``297`` ``fast`` and ``298`` ``coarse``; crops also need ``298``
-            (ROI), ``297`` (robust ROI) or ``300`` (body). Each holds ``plans.json``,
-            ``dataset.json`` and ``fold_0/checkpoint_final/`` with ``state.json`` and
-            ``weights.safetensors``. A single dataset folder serves a run that needs only it.
+        weights_path: Root of the native dataset folders as published; when omitted, the
+            folders this run needs download from MedMLX/totalsegmentator-mlx. Folders
+            ``291``-``295`` serve ``standard``, ``297`` ``fast`` and ``298`` ``coarse``;
+            crops also need ``298`` (ROI), ``297`` (robust ROI) or ``300`` (body). Each
+            holds ``plans.json``, ``dataset.json`` and ``fold_0/checkpoint_final/`` with
+            ``state.json`` and ``weights.safetensors``. A single dataset folder serves a
+            run that needs only it.
         classes: Canonical structure names to keep; other labels become background
             after inference. Cannot be combined with ``roi_subset``.
         mode: ``standard`` (five 1.5 mm parts), ``fast`` (3 mm, upstream ``--fast``) or
@@ -223,6 +243,7 @@ def run(
         ModelExecutionError: Metal is unavailable or a restored grid or label map is invalid.
     """
     from totalsegmentator_mlx.engine import Networks
+    from totalsegmentator_mlx.pipeline import required_models
 
     check_precision(precision)
     request, targets = _case(
@@ -232,20 +253,19 @@ def run(
     )
     if weights_path is None:
         import_mlx()
-    folder = model_folder("totalsegmentator", weights_path)
+    models = required_models(request.task_ids, request.crop_task)
+    folder, revision = run_weights(models, weights_path)
     networks = Networks(retain=False, precision=precision)
     try:
-        return _segment(
-            request, targets, folder, weights_revision(folder), networks, precision=precision,
-        )
+        return _segment(request, targets, folder, revision, networks, precision=precision)
     finally:
         networks.close()
 
 
 class TotalSegmentatorModel:
-    """TotalSegmentator with its weights folder fixed and networks kept loaded until closed.
+    """TotalSegmentator with its weights source fixed and networks kept loaded until closed.
 
-    Each network loads on first use and stays resident, so later CTs skip loading;
+    Each network downloads and loads on first use and stays resident, so later CTs skip both;
     standard mode with crops keeps up to eight networks. :meth:`run` has the
     :func:`run` contract without ``weights_path``. CTs run one at a time.
     """
@@ -256,15 +276,17 @@ class TotalSegmentatorModel:
         weights_path: PathLike | None = None,
         precision: Precision = CT_PRECISION,
     ) -> None:
-        """Resolve (downloading if omitted) the weights folder; networks load lazily."""
+        """Check ``weights_path``; omitted weights download when a CT first needs them."""
         from totalsegmentator_mlx.engine import Networks
 
         check_precision(precision)
         self._precision: Precision = precision
         if weights_path is None:
             import_mlx()
-        self._folder = model_folder("totalsegmentator", weights_path)
-        self._revision = weights_revision(self._folder)
+        else:
+            weights_folder(MODEL_ID, weights_path)
+        self._weights_path = weights_path
+        self._weights: dict[tuple[int, ...], tuple[Path, str | None]] = {}
         self._networks: Networks | None = Networks(retain=True, precision=precision)
 
     def run(
@@ -287,6 +309,8 @@ class TotalSegmentatorModel:
         Raises:
             RuntimeError: The model is closed.
         """
+        from totalsegmentator_mlx.pipeline import required_models
+
         networks = self._networks
         if networks is None:
             raise RuntimeError("TotalSegmentator model is closed")
@@ -295,9 +319,11 @@ class TotalSegmentatorModel:
             roi_subset=roi_subset, robust_crop=robust_crop, body_seg=body_seg,
             force_split=force_split, probabilities=probabilities, overwrite=overwrite,
         )
-        return _segment(
-            request, targets, self._folder, self._revision, networks, precision=self._precision,
-        )
+        models = required_models(request.task_ids, request.crop_task)
+        if models not in self._weights:
+            self._weights[models] = run_weights(models, self._weights_path)
+        folder, revision = self._weights[models]
+        return _segment(request, targets, folder, revision, networks, precision=self._precision)
 
     def close(self) -> None:
         """Release the networks; later :meth:`run` calls raise ``RuntimeError``."""

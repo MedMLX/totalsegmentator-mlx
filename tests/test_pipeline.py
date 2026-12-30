@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, NoReturn, cast
 
@@ -12,6 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
 from medmlx_core.volumes import save_nifti
+from medmlx_core.weights import pinned_revision
 from nifti_io import load_nifti
 from numpy.typing import NDArray
 
@@ -434,6 +436,107 @@ def test_run_batch_validates_all_inputs_before_download(
             weights_path=None,
             mode="fast",
         )
+
+
+PARTS = ["291", "292", "293", "294", "295"]
+
+
+@pytest.mark.parametrize(("options", "folders"), [
+    ({"mode": "fast"}, ["297"]),
+    ({"mode": "coarse"}, ["298"]),
+    ({}, PARTS),
+    ({"model_part": "organs"}, ["291"]),
+    ({"body_seg": True}, ["300", *PARTS]),
+    ({"roi_subset": ["liver"]}, ["298", "291"]),
+    ({"roi_subset": ["liver"], "robust_crop": True}, ["297", "291"]),
+    ({"roi_subset": ["liver"], "robust_crop": True, "mode": "fast"}, ["297"]),
+])
+def test_runs_download_only_the_models_they_use(
+    tmp_path: Path, model_root: Path, monkeypatch: pytest.MonkeyPatch, ct_data: NDArray[np.float32],
+    options: dict[str, object], folders: list[str],
+) -> None:
+    """One-shot runs, loaded models and readiness checks agree on the folders."""
+    requested: list[list[str]] = []
+
+    class Stop(Exception):
+        pass
+
+    def download(model_id: str, *, folders: list[str]) -> NoReturn:
+        assert model_id == "totalsegmentator"
+        requested.append(folders)
+        raise Stop
+
+    monkeypatch.setattr("medmlx_core.weights.weights_dir", download)
+    monkeypatch.setenv("MEDMLX_ASSET_CACHE", str(tmp_path / "cache"))
+    image = tmp_path / "ct.nii.gz"
+    save_nifti(nib.Nifti1Image(ct_data[200:208, 200:208, 40:48].astype(np.int16), np.eye(4)), image)
+    arguments = {"image_path": image, "output_dir": tmp_path / "out", **options}
+    with pytest.raises(Stop):
+        cast(Callable[..., object], run)(**arguments)
+    with medmlx.load_model() as model, pytest.raises(Stop):
+        cast(Callable[..., object], model.run)(**arguments)
+    assert requested == [folders, folders]
+
+    missing = medmlx.missing_cached_files(arguments=arguments)
+    assert list(dict.fromkeys(name.partition("/")[0] for name in missing)) == folders
+    local = {**arguments, "weights_path": model_root}
+    assert medmlx.missing_cached_files(arguments=local) == ()
+    (model_root / folders[-1] / "plans.json").unlink()
+    assert medmlx.missing_cached_files(arguments=local) == (
+        (model_root / folders[-1] / "plans.json").as_posix(),
+    )
+
+
+def test_run_batch_downloads_only_the_models_it_uses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ct_data: NDArray[np.float32],
+) -> None:
+    requested: list[list[str]] = []
+
+    def download(model_id: str, *, folders: list[str]) -> NoReturn:
+        requested.append(folders)
+        raise AssetNotReadyError(model_id)
+
+    monkeypatch.setattr("medmlx_core.weights.weights_dir", download)
+    image = tmp_path / "ct.nii.gz"
+    save_nifti(nib.Nifti1Image(ct_data[200:208, 200:208, 40:48].astype(np.int16), np.eye(4)), image)
+    with pytest.raises(AssetNotReadyError):
+        run_batch(image_paths=[image], output_dirs=[tmp_path / "out"], mode="fast")
+    assert requested == [["297"]]
+
+
+def test_loaded_model_asks_for_each_mode_once(
+    tmp_path: Path, model_root: Path, monkeypatch: pytest.MonkeyPatch, ct_data: NDArray[np.float32],
+) -> None:
+    """Later CTs reuse the resolved weights and record the pinned commit."""
+    requested: list[list[str]] = []
+    revisions: list[str | None] = []
+
+    def download(model_id: str, *, folders: list[str]) -> Path:
+        requested.append(folders)
+        return model_root
+
+    def segment(
+        request: object, targets: object, folder: Path, revision: str | None, *args: object,
+        **options: object,
+    ) -> None:
+        assert folder == model_root
+        revisions.append(revision)
+
+    monkeypatch.setattr("medmlx_core.weights.weights_dir", download)
+    monkeypatch.setattr(medmlx, "_segment", segment)
+    image = tmp_path / "ct.nii.gz"
+    save_nifti(nib.Nifti1Image(ct_data[200:208, 200:208, 40:48].astype(np.int16), np.eye(4)), image)
+    modes: tuple[Mode, ...] = ("fast", "fast", "coarse")
+    with medmlx.load_model() as model:
+        for index, mode in enumerate(modes):
+            model.run(image_path=image, output_dir=tmp_path / str(index), mode=mode)
+    assert requested == [["297"], ["298"]]
+    assert revisions == [pinned_revision("totalsegmentator")] * 3
+
+
+def test_loaded_model_refuses_a_missing_weights_path_before_any_ct(tmp_path: Path) -> None:
+    with pytest.raises(AssetNotReadyError, match="does not exist"):
+        medmlx.load_model(weights_path=tmp_path / "absent")
 
 
 def test_clean_body_and_localization_mask_match_upstream_thresholds() -> None:
