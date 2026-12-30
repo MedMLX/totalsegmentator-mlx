@@ -6,8 +6,10 @@ import importlib
 import json
 import tomllib
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from typing import NoReturn, cast
 
 import nibabel as nib
@@ -21,7 +23,8 @@ from nifti_io import load_nifti
 from numpy.typing import NDArray
 
 from totalsegmentator_mlx import subtasks
-from totalsegmentator_mlx.models import Mode
+from totalsegmentator_mlx.engine import Networks, runtime_lock
+from totalsegmentator_mlx.models import SOURCE_PROFILE, Mode
 
 
 @dataclass(frozen=True)
@@ -38,10 +41,13 @@ class _StubBundle:
 def _patch_nnunet(
     monkeypatch: pytest.MonkeyPatch,
     predict_fn: Callable[[int, nib.Nifti1Image], NDArray[np.uint8]],
+    profiles: list[object] | None = None,
 ) -> None:
     """Stub the external nnunet_mlx boundary without touching subtask internals."""
 
-    def stub_load_bundle(folder: Path, **_kwargs: object) -> _StubBundle:
+    def stub_load_bundle(folder: Path, **kwargs: object) -> _StubBundle:
+        if profiles is not None:
+            profiles.append(kwargs["source_profile"])
         return _StubBundle(task_id=int(Path(folder).name))
 
     class StubPredictor:
@@ -387,6 +393,39 @@ def test_headneck_muscles_merges_two_parts_and_teeth_runs_two_stage_crop(
     assert 11 in set(np.unique(teeth_mask).tolist())
 
 
+def test_subtask_prediction_waits_for_the_total_networks_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subtask on another thread cannot predict while ``total`` holds the Metal lock."""
+    root = tmp_path / "weights"
+    labels = {"background": 0, "body_trunc": 1, "body_extremities": 2}
+    _write_subtask_folder(root, 299, channel_name="CT", labels=labels)
+    scan = tmp_path / "scan.nii.gz"
+    save_nifti(nib.Nifti1Image(np.zeros((8, 8, 8), dtype=np.int16), np.eye(4)), scan)
+    reached, predicted = Event(), Event()
+
+    def ready() -> _StubRuntimeInfo:
+        reached.set()
+        return _StubRuntimeInfo()
+
+    def predict(_task_id: int, image: nib.Nifti1Image) -> NDArray[np.uint8]:
+        predicted.set()
+        return np.ones(image.shape, dtype=np.uint8)
+
+    _patch_nnunet(monkeypatch, predict)
+    monkeypatch.setattr(nnunet_runtime, "runtime_info", ready)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with runtime_lock:
+            Networks(retain=False).close()
+            pending = worker.submit(
+                subtasks.run_body, image_path=scan, output_dir=tmp_path / "out", weights_path=root,
+            )
+            assert reached.wait(20)
+            assert not predicted.wait(0.2)
+        pending.result(timeout=20)
+    assert predicted.is_set()
+
+
 def test_body_and_body_mr_select_standard_and_fast_models(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -402,17 +441,26 @@ def test_body_and_body_mr_select_standard_and_fast_models(
         scan,
     )
     called: list[int] = []
+    profiles: list[object] = []
     _patch_nnunet(
         monkeypatch,
         lambda tid, img: (called.append(tid), np.ones(img.shape, dtype=np.uint8))[1],
+        profiles,
     )
-    subtasks.run_body(image_path=scan, output_dir=tmp_path / "b1", weights_path=root)
-    subtasks.run_body(image_path=scan, output_dir=tmp_path / "b2", weights_path=root, mode="fast")
-    subtasks.run_body_mr(image_path=scan, output_dir=tmp_path / "bm1", weights_path=root)
-    subtasks.run_body_mr(
-        image_path=scan, output_dir=tmp_path / "bm2", weights_path=root, mode="fast"
-    )
+    results = [
+        subtasks.run_body(image_path=scan, output_dir=tmp_path / "b1", weights_path=root),
+        subtasks.run_body(
+            image_path=scan, output_dir=tmp_path / "b2", weights_path=root, mode="fast"
+        ),
+        subtasks.run_body_mr(image_path=scan, output_dir=tmp_path / "bm1", weights_path=root),
+        subtasks.run_body_mr(
+            image_path=scan, output_dir=tmp_path / "bm2", weights_path=root, mode="fast"
+        ),
+    ]
     assert called == [299, 300, 597, 598]
+    default = subtasks.SUBTASK_SOURCE_PROFILE
+    assert profiles == [default, SOURCE_PROFILE, default, default]
+    assert [result["details"]["source_profile"] for result in results] == profiles
     with pytest.raises(InvalidInputError):
         subtasks.run_body(
             image_path=scan,

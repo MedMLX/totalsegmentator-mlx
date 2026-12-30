@@ -29,7 +29,8 @@ from totalsegmentator_mlx.models import (
 if TYPE_CHECKING:
     from nnunet_mlx import ModelFolderPredictor, NiftiPrediction
 
-_runtime_lock = RLock()
+# Every network, including the subtasks', shares the one Metal device.
+runtime_lock = RLock()
 _warmed: set[tuple[int, Precision]] = set()
 
 type NetworkKey = tuple[Path, int]
@@ -64,7 +65,7 @@ class Networks:
         """
         key = folder.resolve(), task_id
         warm_key = (task_id, self._precision)
-        with _runtime_lock:
+        with runtime_lock:
             if key not in self._loaded:
                 predictor: ModelFolderPredictor | None = None
                 try:
@@ -91,7 +92,7 @@ class Networks:
         self, folder: Path, task_id: int, operation: Callable[[ModelFolderPredictor], T],
     ) -> T:
         """Run an operation with one network under the process-wide Metal lock."""
-        with _runtime_lock:
+        with runtime_lock:
             key = folder.resolve(), task_id
             predictor = self._network(key)
             try:
@@ -125,7 +126,7 @@ class Networks:
 
     def close(self) -> None:
         """Release every retained network and MLX's free-buffer cache."""
-        with _runtime_lock:
+        with runtime_lock:
             self._loaded.clear()
             _clear_mlx_cache()
 
