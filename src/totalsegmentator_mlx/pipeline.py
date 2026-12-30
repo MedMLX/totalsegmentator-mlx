@@ -336,6 +336,11 @@ def check_request(
     )
 
 
+def required_models(task_ids: tuple[int, ...], crop_task: int | None) -> tuple[int, ...]:
+    """Return every model a request loads once, with its crop localizer first."""
+    return task_ids if crop_task is None else tuple(dict.fromkeys((crop_task, *task_ids)))
+
+
 def check_models(
     task_ids: tuple[int, ...], root: Path, outputs: Sequence[Path], *, crop_task: int | None = None,
 ) -> None:
@@ -345,7 +350,7 @@ def check_models(
         AssetNotReadyError: A required converted model is missing or mismatched.
         InvalidInputError: An output is one of the model files.
     """
-    validate_models(root, task_ids if crop_task is None else (crop_task, *task_ids))
+    validate_models(root, required_models(task_ids, crop_task))
     filenames = (
         "plans.json",
         "dataset.json",

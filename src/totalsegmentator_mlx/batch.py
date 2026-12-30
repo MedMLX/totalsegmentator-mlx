@@ -16,8 +16,6 @@ import numpy as np
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.files import PathLike, input_file, output_targets
 from medmlx_core.runtime import import_mlx
-from medmlx_core.weights import model_folder as weights_folder
-from medmlx_core.weights import weights_revision
 from numpy.typing import NDArray
 
 from totalsegmentator_mlx.engine import Networks
@@ -38,6 +36,7 @@ from totalsegmentator_mlx.models import (
     Precision,
     check_precision,
     model_folder,
+    run_weights,
 )
 from totalsegmentator_mlx.output import merge_part
 from totalsegmentator_mlx.pipeline import Request, check_models, check_request, finish_labels
@@ -150,9 +149,8 @@ def run_batch(
 
         if weights_path is None:
             import_mlx()
-        root = weights_folder("totalsegmentator", weights_path)
+        root, revision = run_weights(task_ids, weights_path)
         check_models(task_ids, root, [path for group in outputs for path in group.values()])
-        revision = weights_revision(root)
         networks = Networks(retain=False, precision=precision)
         try:
             for task in task_ids:

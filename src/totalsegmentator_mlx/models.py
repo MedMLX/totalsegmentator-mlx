@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import Literal, cast
 
 from medmlx_core.errors import AssetNotReadyError, InvalidInputError
+from medmlx_core.files import PathLike
+from medmlx_core.weights import cached_weights, pinned_revision, weights_revision
+from medmlx_core.weights import model_folder as weights_folder
 
 from totalsegmentator_mlx.labels import (
     BODY_LABELS,
@@ -28,6 +31,12 @@ PRECISION: Precision = "source-fp32"
 # than the source order on an M5 Max. Their masks differed from source-fp32 in 3 voxels
 # on four CTs (docs/technical.md); precision="source-fp32" keeps upstream's order.
 CT_PRECISION: Precision = "fast-fp32"
+
+MODEL_ID = "totalsegmentator"
+CHECKPOINT = "fold_0/checkpoint_final"
+MODEL_FILES = (
+    "plans.json", "dataset.json", f"{CHECKPOINT}/state.json", f"{CHECKPOINT}/weights.safetensors",
+)
 
 type Mode = Literal["standard", "fast", "coarse"]
 MODES: tuple[Mode, ...] = ("standard", "fast", "coarse")
@@ -99,6 +108,29 @@ def select_labels(prompt: list[str] | tuple[str, ...] | None) -> dict[int, str]:
     return {number: name for number, name in LABELS.items() if name in prompt}
 
 
+def run_weights(
+    task_ids: tuple[int, ...], weights_path: PathLike | None,
+) -> tuple[Path, str | None]:
+    """Return the weights root and its Hub commit, downloading only the ``task_ids`` folders."""
+    root = weights_folder(MODEL_ID, weights_path, folders=[str(task_id) for task_id in task_ids])
+    # The managed root records a commit only once every folder is present, but each
+    # folder it returns was downloaded at the pinned one.
+    return root, pinned_revision(MODEL_ID) if weights_path is None else weights_revision(root)
+
+
+def missing_files(task_ids: tuple[int, ...], weights_path: PathLike | None) -> tuple[str, ...]:
+    """Name the ``task_ids`` files a run would download, or that ``weights_path`` lacks."""
+    if weights_path is None:
+        return tuple(
+            f"{task_id}/{name}"
+            for task_id in task_ids if cached_weights(MODEL_ID, folders=[str(task_id)]) is None
+            for name in MODEL_FILES
+        )
+    root = Path(weights_path).expanduser()
+    paths = (model_folder(root, task_id) / name for task_id in task_ids for name in MODEL_FILES)
+    return tuple(path.as_posix() for path in paths if not path.is_file())
+
+
 def model_folder(root: Path, task_id: int) -> Path:
     """Return ``root`` itself if it holds ``plans.json``, else the ``<root>/<task_id>`` folder."""
     return root if (root / "plans.json").is_file() else root / str(task_id)
@@ -148,8 +180,7 @@ def validate_models(root: Path, task_ids: tuple[int, ...]) -> None:
     for task_id in task_ids:
         folder = model_folder(root, task_id)
         validate_metadata(folder, task_id)
-        checkpoint = folder / "fold_0" / "checkpoint_final"
-        for name in ("state.json", "weights.safetensors"):
-            path = checkpoint / name
+        for name in MODEL_FILES[2:]:
+            path = folder / name
             if not path.is_file():
                 raise AssetNotReadyError(f"Converted fold-0 checkpoint file is missing: {path}")

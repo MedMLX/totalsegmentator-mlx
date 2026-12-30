@@ -71,9 +71,9 @@ result = run(image_path="ct.nii.gz", output_dir="out")
 print(result["outputs"]["mask"])
 ```
 
-Weights download from `MedMLX/totalsegmentator-mlx` on first use; `medmlx setup totalsegmentator`
-downloads them ahead of time. For local weights, pass the downloaded bundle folder as
-`weights_path`.
+The weights each run needs download from `MedMLX/totalsegmentator-mlx` on first use: 66 MB for
+`fast` or `coarse`, and 624 MB for `standard`. `medmlx setup totalsegmentator` downloads all of
+them ahead of time. For local weights, pass the downloaded bundle folder as `weights_path`.
 
 ### Inputs and outputs
 
