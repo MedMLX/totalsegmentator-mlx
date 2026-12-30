@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "totalsegmentator-mlx"
-version = "0.6.1"
+version = "0.6.2"
 description = "Segment 117 CT structures with TotalSegmentator v2 in native MLX"
 readme = "README.md"
 classifiers = [
@@ -48,7 +48,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://medmlx.org"
-Documentation = "https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.6.1/README.md"
+Documentation = "https://github.com/MedMLX/totalsegmentator-mlx/blob/v0.6.2/README.md"
 Repository = "https://github.com/MedMLX/totalsegmentator-mlx"
 Issues = "https://github.com/MedMLX/totalsegmentator-mlx/issues"
 Weights = "https://huggingface.co/MedMLX/totalsegmentator-mlx"
@@ -96,10 +96,6 @@ packages = ["src/totalsegmentator_mlx"]
 constraint-dependencies = ["setuptools>=84.1.0", "filelock>=4.3.0"]
 environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
 required-environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
-
-# Use per-folder weight downloads until medmlx-core 0.3.13 is on PyPI.
-[tool.uv.sources]
-medmlx-core = { git = "https://github.com/MedMLX/medmlx.git", rev = "dbb448e1fe0ec3af791f03c10eaa86c2cef20736", subdirectory = "packages/core" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
