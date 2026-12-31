@@ -164,7 +164,7 @@ def test_prepare_first_cleans_up_and_joins_worker_on_failure(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(engine, "load_predictor", fake_load)
         patch.setattr(engine, "_warm_up", fake_warm_up)
-        patch.setattr(engine, "_clear_mlx_cache", fake_clear)
+        patch.setattr(engine, "clear_mlx_cache", fake_clear)
         patch.setattr(engine, "_warmed", empty_warmed)
         expected_error: type[Exception] | None = (
             LoadFailure

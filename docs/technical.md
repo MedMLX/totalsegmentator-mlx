@@ -30,6 +30,9 @@ table below had no differing voxels. The CT, MRI and subtask pipelines follow
 2.18.0.
 
 - Inputs are resampled linearly to the model grid, upstream's default since 2.16.
+- For floating-point MRI with an intensity range of 50 or less, the port
+  keeps float32 values during cropping and resampling. Upstream truncates
+  these values to int32.
 - Every `total` and `total_mr` model is tiled with step 0.8 at each resolution.
   The body model uses 0.5.
 

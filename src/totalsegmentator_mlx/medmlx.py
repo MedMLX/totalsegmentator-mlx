@@ -403,15 +403,16 @@ def _segment(
     from totalsegmentator_mlx.pipeline import check_models, run_request
 
     check_models(request.task_ids, folder, list(targets.values()), crop_task=request.crop_task)
+    images = _CAPTURE.get()
+    captured = request.image if images is not None else None
     labels, prediction = run_request(request, folder, networks)
     result = publish_result(
         labels, prediction, targets, request.selected, request.mode, revision, precision,
     )
-    images = _CAPTURE.get()
-    if images is not None:
+    if images is not None and captured is not None:
         from totalsegmentator_mlx.geometry import load_ct, published_labels
 
-        images[request.image.path.resolve()] = load_ct(request.image)
+        images[captured.path.resolve()] = load_ct(captured)
         images[targets["mask"].resolve()] = published_labels(labels)
     return result
 

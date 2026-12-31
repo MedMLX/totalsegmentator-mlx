@@ -52,6 +52,24 @@ class DtypeSetter(Protocol):
         ...
 
 
+@dataclass
+class Scan:
+    """Keep the admitted voxels until the last grid that needs them is prepared."""
+
+    _volume: Volume[StoredScalar] | None
+
+    @property
+    def image(self) -> Volume[StoredScalar]:
+        if self._volume is None:
+            raise RuntimeError("Source scan has already been consumed")
+        return self._volume
+
+    def take(self) -> nib.Nifti1Image:
+        source = load_ct(self.image)
+        self._volume = None
+        return source
+
+
 def load_ct(volume: Volume[StoredScalar]) -> nib.Nifti1Image:
     """Wrap an admitted CT volume as a NIfTI image on its millimeter grid.
 
@@ -81,14 +99,17 @@ def canonical_ct(source: nib.Nifti1Image) -> nib.Nifti1Image:
     return canonical
 
 
-def resample_ct(image: nib.Nifti1Image, target: float) -> nib.Nifti1Image:
-    """Stage linearly resampled CT values on an isotropic ``target`` mm grid as int32.
+def resample_ct(
+    image: nib.Nifti1Image, target: float | tuple[float, float, float], *,
+    preserve_float: bool = False,
+) -> nib.Nifti1Image:
+    """Stage voxels on the target mm grid, preserving float32 for low-range MRI.
 
-    ``image`` is canonical-orientation CT whose header zooms are the voxel size in mm.
+    ``image`` is canonical with header zooms in mm. A scalar target is isotropic.
     Resampling is linear (SciPy ``zoom`` with ``order=1``, nearest boundary) in float64,
-    upstream's default since TotalSegmentator 2.16; results are then cast to int32,
-    which truncates toward zero. When the spacing already
-    equals ``target`` the values are only cast. Raises ``InvalidInputError`` if the field
+    upstream's default since TotalSegmentator 2.16. Results are truncated toward zero
+    to int32 unless ``preserve_float`` requests float32. At the target spacing the
+    values are only cast. Raises ``InvalidInputError`` if the field
     of view is smaller than one model voxel. The input validator does not check that
     intensities fit in int32 before conversion.
     """
@@ -97,8 +118,13 @@ def resample_ct(image: nib.Nifti1Image, target: float) -> nib.Nifti1Image:
     shape = np.rint(np.asarray(image.shape) * factors)
     if np.any(shape < 1):
         raise InvalidInputError(f"CT field of view is too small for the {target} mm model grid")
-    if np.array_equal(spacing, [target] * 3):
-        values = np.asanyarray(image.dataobj).astype(np.int32)
+    # The CT pipeline compares spacing exactly. Per-axis subtask grids allow
+    # the rounding of decimal spacings in float32 NIfTI headers.
+    tolerance = 1e-6 if isinstance(target, tuple) else 0.0
+    if np.allclose(spacing, target, rtol=0.0, atol=tolerance):
+        values = np.asanyarray(image.dataobj).astype(np.float32 if preserve_float else np.int32)
+    elif preserve_float:
+        values = linear_zoom(np.asanyarray(image.dataobj), factors).astype(np.float32)
     else:
         # linear_zoom widens each source slab to float64 itself; a whole-volume
         # float64 copy here would add 8 bytes per voxel and change no value.
@@ -244,15 +270,15 @@ def _label_image(
 
 
 def crop_ct(
-    source: nib.Nifti1Image, mask: NDArray[np.bool_], margin_mm: float
+    source: nib.Nifti1Image, mask: NDArray[np.bool_], margin_mm: float, *,
+    preserve_float: bool = False,
 ) -> tuple[nib.Nifti1Image, tuple[slice, slice, slice]]:
     """Crop CT to a nonempty source-grid mask's bounding box plus a margin, staged as int32.
 
     The margin converts to whole voxels per source axis by truncation, using
     affine column norms as upstream's header-free copy does. Cropped values
-    truncate to int32, as upstream's float64 copy does, before reorientation and
-    resampling, and the
-    affine translation moves to the first retained voxel.
+    truncate to int32 before reorientation and resampling unless low-range MRI
+    needs float32. The affine translation moves to the first retained voxel.
     """
     affine = spatial_affine(source)
     zooms = np.linalg.norm(affine[:3, :3], axis=0)
@@ -265,7 +291,7 @@ def crop_ct(
         min(size, s.stop + pad) for s, pad, size in zip(bounds, margin, mask.shape, strict=True)
     ]
     box = (slice(lower[0], upper[0]), slice(lower[1], upper[1]), slice(lower[2], upper[2]))
-    values = np.asanyarray(source.dataobj)[box].astype(np.int32)
+    values = np.asanyarray(source.dataobj)[box].astype(np.float32 if preserve_float else np.int32)
     shifted = np.array(affine, dtype=np.float64, copy=True)
     shifted[:3, 3] = (shifted @ np.array([*lower, 1], dtype=np.float64))[:3]
     return nib.Nifti1Image(values, shifted), box

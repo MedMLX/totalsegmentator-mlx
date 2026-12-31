@@ -9,16 +9,17 @@ Fixture provenance documents the source revisions and the controlled labels.
 import os
 import weakref
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TypedDict
 
 import nibabel as nib
 import numpy as np
 import pytest
-from medmlx_core.volumes import save_nifti
+from medmlx_core.volumes import StoredScalar, Volume, read_volume, save_nifti
 from nifti_io import load_nifti
 
-from totalsegmentator_mlx import batch, run, run_batch
+from totalsegmentator_mlx import batch, engine, medmlx, pipeline, run, run_batch
 from totalsegmentator_mlx.models import Mode, Precision, model_labels
 from totalsegmentator_mlx.pipeline import Request, check_request
 
@@ -174,3 +175,38 @@ def test_batch_releases_source_before_next_decode(
         expected = load_nifti(Path(single["outputs"]["mask"]))
         np.testing.assert_array_equal(actual.dataobj, expected.dataobj)
         np.testing.assert_array_equal(actual.affine, expected.affine)
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_source_lifetime_during_prediction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_root: Path, capture: bool,
+) -> None:
+    """Only workflows that borrow the decoded scan keep its voxels through prediction."""
+    refs: list[weakref.ReferenceType[object]] = []
+
+    def track(path: Path, *, role: str, dtype: None) -> Volume[StoredScalar]:
+        image = read_volume(path, role=role, dtype=dtype)
+        refs.append(weakref.ref(image.data))
+        return image
+
+    class Predictor:
+        def predict_nifti(self, model_input: nib.Nifti1Image) -> nib.Nifti1Image:
+            assert len(refs) == 1 and (refs[0]() is not None) is capture
+            return nib.Nifti1Image(np.zeros(model_input.shape, np.uint8), model_input.affine)
+
+    def load(*args: object, **kwargs: object) -> Predictor:
+        return Predictor()
+
+    def warm_up(_predictor: object, _task: int) -> None:
+        pass
+
+    monkeypatch.setattr(pipeline, "read_volume", track)
+    monkeypatch.setattr(engine, "load_predictor", load)
+    monkeypatch.setattr(engine, "_warm_up", warm_up)
+    image = tmp_path / "ct.nii.gz"
+    save_nifti(nib.Nifti1Image(np.ones((10, 11, 12), np.float64), np.eye(4)), image)
+    with medmlx.capture_volumes() if capture else nullcontext() as images:
+        result = run(image_path=image, weights_path=model_root, output_dir=tmp_path, mode="fast")
+        if images is not None:
+            assert image.resolve() in images
+            assert Path(result["outputs"]["mask"]).resolve() in images

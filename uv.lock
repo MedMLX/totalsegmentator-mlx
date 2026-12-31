@@ -14,7 +14,6 @@ required-markers = [
 [manifest]
 constraints = [
     { name = "filelock", specifier = ">=4.3.0" },
-    { name = "setuptools", specifier = ">=84.1.0" },
 ]
 
 [[package]]
