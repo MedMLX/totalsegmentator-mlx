@@ -178,7 +178,8 @@ with load_model() as model:
         model.run(image_path=f"{name}.nii.gz", output_dir=name)
 ```
 
-`model.run` takes the same arguments as `run` except `weights_path`. Standard
+Set `weights_path` and `precision` (default `"fast-fp32"`) on `load_model`.
+Pass the remaining arguments of `run` to `model.run` for each CT. Standard
 mode with crops keeps up to eight networks loaded.
 
 For label-only cohorts, `run_batch` keeps one network resident while it processes all
