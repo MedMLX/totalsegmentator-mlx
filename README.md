@@ -56,6 +56,9 @@ Segment 117 CT structures, 50 MRI structures, and 25 clinical subtasks with Tota
 
 ## Install
 
+Use Python 3.13 or 3.14 on an Apple Silicon Mac with Metal. In a fresh project folder,
+create a virtual environment with [uv](https://docs.astral.sh/uv/getting-started/installation/).
+
 ```bash
 uv venv --python 3.13
 source .venv/bin/activate
@@ -218,9 +221,19 @@ totalsegmentator-mlx predict --image-path ct.nii.gz --output-dir out
 
 Follow the [MedMLX MCP setup guide](https://github.com/MedMLX/medmlx/blob/main/docs/mcp.md) to run `totalsegmentator` from an MCP client. Weights download on first use.
 
+For the CLI and MCP server, install the `segment` group in an isolated tool
+environment. Skip the install if you already have `medmlx[all,mcp]`.
+
 ```sh
-uv tool install --python 3.13 "medmlx[all,mcp]"
+uv tool install --python 3.13 "medmlx[segment,mcp]>=0.17.0"
+medmlx doctor totalsegmentator
 medmlx describe totalsegmentator
+```
+
+The fast CT model uses a 3 mm grid during inference. Open `outputs/cli-total/mask.nii.gz` on the source CT.
+
+```sh
+medmlx run totalsegmentator image_path=ct.nii.gz mode=fast output_dir=outputs/cli-total
 ```
 
 ## License
