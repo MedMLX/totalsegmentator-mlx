@@ -121,8 +121,29 @@ def missing_files(task_ids: tuple[int, ...], weights_path: PathLike | None) -> t
             for name in MODEL_FILES
         )
     root = Path(weights_path).expanduser()
-    paths = (model_folder(root, task_id) / name for task_id in task_ids for name in MODEL_FILES)
-    return tuple(path.as_posix() for path in paths if not path.is_file())
+    direct = root / "plans.json"
+    dataset = None
+    if direct.is_file():
+        try:
+            dataset = _dataset_id(read_object(direct))
+        except (AssetNotReadyError, ValueError):
+            return (direct.as_posix(),)
+    missing: list[str] = []
+    for task_id in task_ids:
+        if dataset is not None and dataset != f"Dataset{task_id}":
+            missing.extend((root / str(task_id) / name).as_posix() for name in MODEL_FILES)
+            continue
+        folder = model_folder(root, task_id)
+        paths = [folder / name for name in MODEL_FILES]
+        absent = [path for path in paths if not path.is_file() or not path.stat().st_size]
+        if absent:
+            missing.extend(path.as_posix() for path in absent)
+            continue
+        try:
+            validate_models(root, (task_id,))
+        except (AssetNotReadyError, ValueError):
+            missing.extend(path.as_posix() for path in paths[:2])
+    return tuple(missing)
 
 
 def model_folder(root: Path, task_id: int) -> Path:
@@ -143,6 +164,10 @@ def read_object(path: Path) -> dict[str, object]:
     return cast(dict[str, object], payload)
 
 
+def _dataset_id(plans: Mapping[str, object]) -> str:
+    return str(plans.get("dataset_name", "")).partition("_")[0]
+
+
 def validate_folder(
     root: Path, task_id: int, *, channel_name: str, expected_labels: Mapping[str, int] | None,
 ) -> None:
@@ -154,7 +179,7 @@ def validate_folder(
     plans = read_object(folder / "plans.json")
     dataset = read_object(folder / "dataset.json")
     if (
-        str(plans.get("dataset_name", "")).split("_")[0] != f"Dataset{task_id}"
+        _dataset_id(plans) != f"Dataset{task_id}"
         or dataset.get("channel_names") != {"0": channel_name}
         or (expected_labels is not None and dataset.get("labels") != expected_labels)
     ):
@@ -163,8 +188,8 @@ def validate_folder(
         )
     for name in MODEL_FILES[2:]:
         path = folder / name
-        if not path.is_file():
-            raise AssetNotReadyError(f"Converted fold-0 checkpoint file is missing: {path}")
+        if not path.is_file() or not path.stat().st_size:
+            raise AssetNotReadyError(f"Missing or empty fold-0 checkpoint file: {path}")
 
 
 def validate_models(root: Path, task_ids: tuple[int, ...]) -> None:

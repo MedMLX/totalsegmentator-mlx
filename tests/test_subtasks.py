@@ -77,7 +77,7 @@ def _write_subtask_folder(
     folder = root / str(task_id)
     checkpoint = folder / "fold_0" / "checkpoint_final"
     checkpoint.mkdir(parents=True)
-    (checkpoint / "weights.safetensors").touch()
+    (checkpoint / "weights.safetensors").write_bytes(b"weights")
     (checkpoint / "state.json").write_text("{}")
     (folder / "plans.json").write_text(json.dumps({"dataset_name": f"Dataset{task_id}_Test"}))
     (folder / "dataset.json").write_text(
