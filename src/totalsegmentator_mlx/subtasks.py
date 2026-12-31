@@ -20,6 +20,7 @@ from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
 from medmlx_core.postprocess import binary_mask_slices
+from medmlx_core.precision_tiers import parse_precision
 from medmlx_core.runtime import import_mlx
 from medmlx_core.timing import measure_stage
 from medmlx_core.volumes import read_volume
@@ -44,7 +45,6 @@ from totalsegmentator_mlx.models import (
     SOURCE_PROFILE,
     Mode,
     Precision,
-    check_precision,
     model_folder,
     read_object,
 )
@@ -609,7 +609,7 @@ class _SubtaskNetworks:
         precision: Precision,
         retain: bool,
     ) -> None:
-        check_precision(precision)
+        parse_precision(precision, PRECISIONS)
         if weights_path is None:
             import_mlx()
         self.folder = cached_model_folder(model_id, weights_path)
@@ -966,7 +966,7 @@ def _mr_task_ids(mode: Mode, roi: Mapping[int, str] | None) -> tuple[int, ...]:
 
 def validate_arguments(*, precision: Precision, overwrite: object, **_: object) -> None:
     """Check the shared subtask options without opening a scan or checkpoint."""
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     if type(overwrite) is not bool:
         raise InvalidInputError("overwrite must be boolean")
 
@@ -1031,7 +1031,7 @@ def validate_mr_arguments(
     precision: Precision, **_: object,
 ) -> None:
     """Verify MRI label selection and resolution before inference."""
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     _mr_options(mode, classes, roi_subset)
 
 
@@ -1165,7 +1165,7 @@ def run_mr(
     Args:
         image_path: Finite 3D NIfTI-1 or NIfTI-2 MRI (``.nii`` or ``.nii.gz``).
     """
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
     with closing(_SubtaskNetworks(
@@ -1831,7 +1831,7 @@ def _run_spec(
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
     """Segment one scan, reading it before weights are downloaded or loaded."""
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
     with closing(_SubtaskNetworks(
         spec.model_id, weights_path=weights_path, precision=precision, retain=False

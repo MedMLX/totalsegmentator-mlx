@@ -15,6 +15,7 @@ import nibabel as nib
 import numpy as np
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.files import PathLike, input_file, output_targets
+from medmlx_core.precision_tiers import parse_precision
 from medmlx_core.runtime import import_mlx
 from numpy.typing import NDArray
 
@@ -31,10 +32,10 @@ from totalsegmentator_mlx.imageio import save_nifti
 from totalsegmentator_mlx.medmlx import OUTPUT_FILES, RunResult, publish_result
 from totalsegmentator_mlx.models import (
     CT_PRECISION,
+    PRECISIONS,
     TASK_SPACING,
     Mode,
     Precision,
-    check_precision,
     model_folder,
     run_weights,
 )
@@ -118,7 +119,7 @@ def run_batch(
     per model-grid voxel and are removed when the call exits. Each case's mask is
     published atomically. The input order determines the order of returned results.
     """
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     if isinstance(image_paths, (str, bytes)) or isinstance(output_dirs, (str, bytes)):
         raise InvalidInputError("image_paths and output_dirs must be sequences of paths")
     if not image_paths or len(image_paths) != len(output_dirs):

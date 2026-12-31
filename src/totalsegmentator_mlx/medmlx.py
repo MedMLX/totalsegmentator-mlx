@@ -18,6 +18,7 @@ from medmlx_core.declarations import EstimateImage, ModelDeclaration, physical_e
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
+from medmlx_core.precision_tiers import parse_precision
 from medmlx_core.runtime import import_mlx
 from medmlx_core.timing import measure_stage
 from medmlx_core.weights import model_folder as weights_folder
@@ -26,10 +27,10 @@ from totalsegmentator_mlx.labels import LABELS
 from totalsegmentator_mlx.models import (
     CT_PRECISION,
     MODEL_ID,
+    PRECISIONS,
     SOURCE_PROFILE,
     Mode,
     Precision,
-    check_precision,
     missing_files,
     run_weights,
 )
@@ -149,7 +150,7 @@ def validate_arguments(
     """Check the same crop, task, label and probability constraints as inference."""
     from totalsegmentator_mlx.pipeline import plan_request
 
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     plan_request(
         mode=mode, model_part=model_part, classes=classes, roi_subset=roi_subset,
         robust_crop=robust_crop, body_seg=body_seg, force_split=force_split,
@@ -245,7 +246,7 @@ def run(
     from totalsegmentator_mlx.engine import Networks
     from totalsegmentator_mlx.pipeline import required_models
 
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     request, targets = _case(
         image_path, output_dir, classes=classes, mode=mode, model_part=model_part,
         roi_subset=roi_subset, robust_crop=robust_crop, body_seg=body_seg,
@@ -279,7 +280,7 @@ class TotalSegmentatorModel:
         """Check ``weights_path``; omitted weights download when a CT first needs them."""
         from totalsegmentator_mlx.engine import Networks
 
-        check_precision(precision)
+        parse_precision(precision, PRECISIONS)
         self._precision: Precision = precision
         if weights_path is None:
             import_mlx()
