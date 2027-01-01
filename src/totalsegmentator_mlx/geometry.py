@@ -2,7 +2,7 @@
 
 Volumes are 3D arrays in NIfTI storage order ``(x, y, z)``. ``canonical_ct`` reorients to
 the closest RAS+ axes, ``resample_ct`` moves to an isotropic model grid (mm) and
-``restore_labels`` returns labels to the source shape, orientation and affine.
+``RestorationGrid`` returns labels to the source shape, orientation and affine.
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ def canonical_ct(source: nib.Nifti1Image) -> nib.Nifti1Image:
     """Reorient to the closest canonical (RAS+) axes, dropping the header.
 
     Only the voxel array and affine are kept (axes are flipped or permuted, nothing is
-    interpolated). Restore the source orientation with ``restore_labels``.
+    interpolated). Restore the source orientation with ``RestorationGrid``.
     """
     # Match upstream's header-free staging before canonical reorientation.
     clean = nib.Nifti1Image(np.asanyarray(source.dataobj), source.affine)
@@ -192,21 +192,6 @@ def slab_ownership(depth: int, count: int) -> tuple[tuple[slice, slice], ...]:
         (slice(19, -20), slice(third, 2 * third)),
         (slice(19, None), slice(2 * third, None)),
     )
-
-
-def restore_labels(
-    labels: Labels,
-    canonical: nib.Nifti1Image,
-    source: nib.Nifti1Image,
-) -> nib.Nifti1Image:
-    """Restore nearest-neighbor labels to the exact source shape, affine and orientation.
-
-    ``labels`` is on the resampled grid of ``canonical`` (the ``canonical_ct`` image of
-    ``source``). One nearest-neighbor gather scales labels to the canonical shape
-    and reorients them in NIfTI storage order on the source grid. Raises
-    ``ModelExecutionError`` if the restored shape or affine differs from the source.
-    """
-    return RestorationGrid.from_images(canonical, source).restore(labels)
 
 
 @dataclass(frozen=True)

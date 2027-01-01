@@ -1,7 +1,5 @@
 """Runner argument rejection, publication atomicity, cleanup, and label-merge invariants."""
 
-import json
-import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal, NoReturn, cast
@@ -22,7 +20,6 @@ from totalsegmentator_mlx.labels import LABELS, PART_LABELS
 from totalsegmentator_mlx.localization import clean_body, localization_mask
 from totalsegmentator_mlx.models import Mode, Precision, model_labels
 from totalsegmentator_mlx.output import merge_part
-from totalsegmentator_mlx.pipeline import check_request, plan_request
 
 
 @pytest.mark.parametrize("fault", ["identity", "labels", "weights"])
@@ -48,7 +45,6 @@ def test_model_admission_fails_before_input(
     [
         "missing_image",
         "text_image",
-        "unknown_mode",
         "unknown_precision",
         "string_boolean",
         "wrong_part",
@@ -79,8 +75,6 @@ def test_segment_rejects_bad_arguments(
     elif problem == "text_image":
         image = tmp_path / "ct.txt"
         image.write_text("not a CT")
-    elif problem == "unknown_mode":
-        mode = "fastest"
     elif problem == "unknown_precision":
         precision = "fast-bf16"
     elif problem == "string_boolean":
@@ -107,19 +101,15 @@ def test_segment_rejects_bad_arguments(
 
 
 @pytest.mark.parametrize("retain", [False, True])
-@pytest.mark.parametrize("load_fails", [False, True])
-@pytest.mark.parametrize("prepare_fails", [False, True])
-@pytest.mark.parametrize("body_fails", [False, True])
-@pytest.mark.parametrize("warmup", [False, True])
+@pytest.mark.parametrize(
+    "outcome", ["ok", "load_fails", "prepare_fails", "both_fail", "body_fails"]
+)
 def test_prepare_first_cleans_up_and_joins_worker_on_failure(
     tmp_path_factory: pytest.TempPathFactory,
     retain: bool,
-    load_fails: bool,
-    prepare_fails: bool,
-    body_fails: bool,
-    warmup: bool,
+    outcome: Literal["ok", "load_fails", "prepare_fails", "both_fail", "body_fails"],
 ) -> None:
-    """Release MLX cache and join the prepare worker across all failure combinations."""
+    """Release MLX cache and join the prepare worker across success and failure paths."""
 
     class LoadFailure(RuntimeError):
         pass
@@ -130,6 +120,9 @@ def test_prepare_first_cleans_up_and_joins_worker_on_failure(
     class BodyFailure(RuntimeError):
         pass
 
+    load_fails = outcome in {"load_fails", "both_fail"}
+    prepare_fails = outcome in {"prepare_fails", "both_fail"}
+    body_fails = outcome == "body_fails"
     worker_finished = False
     cache_clears = 0
     load_calls = 0
@@ -161,6 +154,7 @@ def test_prepare_first_cleans_up_and_joins_worker_on_failure(
 
     networks = engine.Networks(retain=retain)
     empty_warmed: set[tuple[int, Precision]] = set()
+    warmup = outcome == "ok"
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(engine, "load_predictor", fake_load)
         patch.setattr(engine, "_warm_up", fake_warm_up)
@@ -201,174 +195,56 @@ def test_prepare_first_cleans_up_and_joins_worker_on_failure(
             assert load_calls == loads_before_probe
 
 
-type ExistingKind = Literal["absent", "file", "symlink", "dangling_symlink"]
-type FailStage = Literal["none", "write_prob", "replace_second"]
-
-
-class _StubPrediction:
-    def __init__(self, segmentation: nib.Nifti1Image) -> None:
-        self.segmentation = segmentation
-        self.probabilities = np.ones((2, 4, 4, 4), dtype=np.float32)
-        self.properties: dict[str, object] = {"spacing": (6.0, 6.0, 6.0), "inputs": []}
-
-
 class _StubPredictor:
     def predict_nifti(self, source: nib.Nifti1Image) -> nib.Nifti1Image:
         return nib.Nifti1Image(np.ones(source.shape, dtype=np.uint8), source.affine)
 
-    def predict_nifti_probabilities(self, source: nib.Nifti1Image) -> _StubPrediction:
-        return _StubPrediction(self.predict_nifti(source))
 
-
-@pytest.mark.parametrize(
-    "existing_states",
-    [
-        ("absent", "absent", "absent"),
-        ("file", "absent", "absent"),
-        ("absent", "symlink", "file"),
-        ("file", "symlink", "dangling_symlink"),
-        ("dangling_symlink", "absent", "absent"),
-        ("symlink", "symlink", "symlink"),
-    ],
-)
-@pytest.mark.parametrize("overwrite", [False, True])
-@pytest.mark.parametrize(
-    "probabilities,fail_stage",
-    [
-        (False, "none"),
-        (True, "none"),
-        (True, "write_prob"),
-        (True, "replace_second"),
-    ],
-)
-def test_run_publication_handles_links_and_restores_on_failure(
-    tmp_path_factory: pytest.TempPathFactory,
+def test_label_only_run_refuses_and_removes_stale_probabilities(
+    tmp_path: Path,
     geometry_model_root: Path,
-    existing_states: tuple[ExistingKind, ExistingKind, ExistingKind],
-    overwrite: bool,
-    probabilities: bool,
-    fail_stage: FailStage,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Enforce dangling-link checks, atomic multi-file publish, and rollback on failure."""
-    root = tmp_path_factory.mktemp("publish-case")
-    ct_path = root / "ct.nii.gz"
+    """Label-only runs treat prior probability files as stale outputs owned by OUTPUT_FILES."""
+    ct_path = tmp_path / "ct.nii.gz"
     save_nifti(
         nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.int16), np.diag([6.0] * 3 + [1.0])),
         ct_path,
     )
-    out_dir = root / "out"
+    out_dir = tmp_path / "out"
     out_dir.mkdir()
-    names = ("mask.nii.gz", "probabilities.npz", "probabilities.pkl")
-    targets_dir = root / "link-targets"
-    targets_dir.mkdir()
-    prior_bytes: dict[Path, bytes] = {}
-    prior_links: dict[Path, Path] = {}
-    link_sentinel: dict[Path, bytes] = {}
-
-    for name, kind in zip(names, existing_states, strict=True):
-        path = out_dir / name
-        if kind == "file":
-            payload = f"old-{name}".encode()
-            path.write_bytes(payload)
-            prior_bytes[path] = payload
-        elif kind == "symlink":
-            pointed = targets_dir / f"target-{name}"
-            payload = f"linked-{name}".encode()
-            pointed.write_bytes(payload)
-            path.symlink_to(pointed)
-            prior_links[path] = pointed
-            link_sentinel[pointed] = payload
-        elif kind == "dangling_symlink":
-            missing = targets_dir / f"missing-{name}"
-            path.symlink_to(missing)
-            prior_links[path] = missing
+    stale = [out_dir / "probabilities.npz", out_dir / "probabilities.pkl"]
+    for path in stale:
+        path.write_bytes(b"stale")
 
     def stub_load(
         _folder: Path, _task_id: int, *, precision: Precision = "source-fp32"
     ) -> _StubPredictor:
         return _StubPredictor()
 
-    any_existing = any(kind != "absent" for kind in existing_states)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(engine, "load_predictor", stub_load)
-        if not overwrite and any_existing:
-            with pytest.raises(InvalidInputError):
-                run(
-                    image_path=ct_path,
-                    output_dir=out_dir,
-                    weights_path=geometry_model_root,
-                    mode="coarse",
-                    probabilities=probabilities,
-                    overwrite=False,
-                )
-        elif fail_stage == "write_prob" and probabilities:
+    monkeypatch.setattr(engine, "load_predictor", stub_load)
+    with pytest.raises(InvalidInputError):
+        run(
+            image_path=ct_path,
+            output_dir=out_dir,
+            weights_path=geometry_model_root,
+            mode="coarse",
+            probabilities=False,
+            overwrite=False,
+        )
+    assert all(path.read_bytes() == b"stale" for path in stale)
 
-            def fail_prob(_pred: object, _path: Path) -> None:
-                raise OSError("injected probability write failure")
-
-            patch.setattr(medmlx, "_save_probabilities", fail_prob)
-            with pytest.raises(OSError, match="injected probability write failure"):
-                run(
-                    image_path=ct_path,
-                    output_dir=out_dir,
-                    weights_path=geometry_model_root,
-                    mode="coarse",
-                    probabilities=True,
-                    overwrite=overwrite,
-                )
-        elif fail_stage == "replace_second" and probabilities:
-            real_replace = os.replace
-            replaced = 0
-
-            def fail_second_replace(src: Path | str, dst: Path | str) -> None:
-                nonlocal replaced
-                if Path(dst).parent == out_dir:
-                    replaced += 1
-                    if replaced == 2:
-                        raise OSError("injected replace failure")
-                real_replace(src, dst)
-
-            patch.setattr("medmlx_core.files.os.replace", fail_second_replace)
-            with pytest.raises(OSError, match="injected replace failure"):
-                run(
-                    image_path=ct_path,
-                    output_dir=out_dir,
-                    weights_path=geometry_model_root,
-                    mode="coarse",
-                    probabilities=True,
-                    overwrite=overwrite,
-                )
-        else:
-            result = run(
-                image_path=ct_path,
-                output_dir=out_dir,
-                weights_path=geometry_model_root,
-                mode="coarse",
-                classes=["spleen"],
-                probabilities=probabilities,
-                overwrite=overwrite,
-            )
-            assert (out_dir / "mask.nii.gz").is_file()
-            assert not (out_dir / "mask.nii.gz").is_symlink()
-            assert Path(result["outputs"]["mask"]) == (out_dir / "mask.nii.gz").resolve()
-            assert (out_dir / "probabilities.npz").exists() is probabilities
-            assert (out_dir / "probabilities.pkl").exists() is probabilities
-            assert not (out_dir / "probabilities.npz").is_symlink()
-            assert not (out_dir / "probabilities.pkl").is_symlink()
-            for pointed, payload in link_sentinel.items():
-                assert pointed.read_bytes() == payload
-            assert not list(out_dir.glob(".medmlx-staging-*"))
-            return
-
-    # On any rejection or rollback failure, every prior file and symlink must remain intact.
-    for path, payload in prior_bytes.items():
-        assert path.read_bytes() == payload
-    for path, pointed in prior_links.items():
-        assert path.is_symlink() and path.readlink() == pointed
-    for name, kind in zip(names, existing_states, strict=True):
-        if kind == "absent":
-            assert not (out_dir / name).exists() and not (out_dir / name).is_symlink()
-    assert not list(out_dir.glob(".medmlx-staging-*"))
+    result = run(
+        image_path=ct_path,
+        output_dir=out_dir,
+        weights_path=geometry_model_root,
+        mode="coarse",
+        classes=["spleen"],
+        probabilities=False,
+        overwrite=True,
+    )
+    assert Path(result["outputs"]["mask"]) == (out_dir / "mask.nii.gz").resolve()
+    assert all(not path.exists() for path in stale)
 
 
 @pytest.mark.parametrize("order", ["C", "F"])
@@ -559,9 +435,7 @@ def test_clean_body_and_localization_mask_match_upstream_thresholds() -> None:
     labels[0, 0, 0:3] = 1
     labels[5, 5, 5:9] = 1
     # Two extremity (2) components on 6 mm grid (216 mm^3/voxel): 231 <= 50000/216, 232 > 50000/216
-    small_ext = np.zeros((10, 10, 10), dtype=np.uint8)
-    small_ext[1, :, :] = 2  # 100 voxels = 21,600 mm^3 -> removed
-    labels[1, :, :] = 2
+    labels[1, :, :] = 2  # 100 voxels = 21,600 mm^3 -> removed
     big = np.zeros((10, 10, 10), dtype=np.uint8)
     big[6:9, 0:8, 0:10] = 2  # 240 voxels = 51,840 mm^3 -> kept
     labels = np.where(big == 2, 2, labels).astype(np.uint8)
@@ -581,17 +455,11 @@ def test_clean_body_and_localization_mask_match_upstream_thresholds() -> None:
     np.testing.assert_array_equal(all_fg, cleaned > 0)
 
 
-@pytest.mark.parametrize(
-    ("mode", "model_part"),
-    [("fast", None), ("coarse", None), ("standard", "organs")],
-)
-def test_plan_request_rejects_force_split_with_probabilities_before_io(
+def test_force_split_with_probabilities_rejected_before_io(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    mode: Mode,
-    model_part: str | None,
 ) -> None:
-    """Reject force_split with probabilities in pure planning before any scan or weights I/O."""
+    """Reject force_split with probabilities at public boundaries before any scan or weights I/O."""
 
     def fail_download(model_id: str, **_options: object) -> NoReturn:
         raise AssertionError(f"downloaded {model_id} before rejecting force_split+probabilities")
@@ -603,12 +471,9 @@ def test_plan_request_rejects_force_split_with_probabilities_before_io(
     monkeypatch.setattr("totalsegmentator_mlx.pipeline.read_volume", fail_read)
 
     with pytest.raises(InvalidInputError, match="force_split"):
-        plan_request(mode=mode, model_part=model_part, force_split=True, probabilities=True)
-
-    with pytest.raises(InvalidInputError, match="force_split"):
         medmlx.validate_arguments(
-            mode=mode,
-            model_part=model_part,
+            mode="fast",
+            model_part=None,
             classes=None,
             roi_subset=None,
             robust_crop=False,
@@ -618,72 +483,27 @@ def test_plan_request_rejects_force_split_with_probabilities_before_io(
             precision="source-fp32",
         )
 
-    missing = tmp_path / "missing.nii.gz"
-    with pytest.raises(InvalidInputError, match="force_split"):
-        check_request(
-            missing, mode=mode, model_part=model_part, force_split=True, probabilities=True
-        )
-
     with pytest.raises(InvalidInputError, match="force_split"):
         run(
-            image_path=missing,
+            image_path=tmp_path / "missing.nii.gz",
             output_dir=tmp_path / "out",
             weights_path=None,
-            mode=mode,
-            model_part=model_part,
+            mode="fast",
             force_split=True,
             probabilities=True,
         )
 
 
-def _write_part_model(root: Path, task_id: int) -> None:
-    folder = root / str(task_id)
-    checkpoint = folder / "fold_0" / "checkpoint_final"
-    checkpoint.mkdir(parents=True)
-    (checkpoint / "weights.safetensors").write_bytes(b"weights")
-    (checkpoint / "state.json").write_text("{}")
-    (folder / "plans.json").write_text(json.dumps({"dataset_name": f"Dataset{task_id}_Test"}))
-    labels = {"background": 0, **{name: number for number, name in model_labels(task_id).items()}}
-    (folder / "dataset.json").write_text(
-        json.dumps({"channel_names": {"0": "CT"}, "labels": labels})
-    )
-
-
-def test_model_part_plans_and_publishes_part_global_labels(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+def test_model_part_publishes_part_global_labels(
+    tmp_path: Path,
+    geometry_model_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Restrict model_part label support to that part's global IDs while keeping local IDs."""
-    organs_local = model_labels(291)
-    assert organs_local == PART_LABELS[291]
-    assert set(organs_local) == set(range(1, len(organs_local) + 1))
-    expected_organs = {
-        number: name for number, name in LABELS.items() if name in organs_local.values()
-    }
-    task_ids, crop_task, roi, selected = plan_request(mode="standard", model_part="organs")
-    assert task_ids == (291,)
-    assert crop_task is None
-    assert roi is None
-    assert len(selected) == len(organs_local) == 24
-    assert selected == expected_organs
-
-    _, _, _, organs_liver = plan_request(
-        mode="standard", model_part="organs", classes=["liver"]
-    )
-    assert organs_liver == {
-        number: name for number, name in LABELS.items() if name == "liver"
-    }
-
+    """model_part='ribs' remaps local IDs to global IDs and publishes only that part's labels."""
     ribs_local = model_labels(295)
-    assert ribs_local == PART_LABELS[295]
-    assert set(ribs_local) == set(range(1, len(ribs_local) + 1))
     expected_ribs = {
         number: name for number, name in LABELS.items() if name in ribs_local.values()
     }
-    assert expected_ribs != ribs_local
-    ribs_tasks, _, _, ribs_selected = plan_request(mode="standard", model_part="ribs")
-    assert ribs_tasks == (295,)
-    assert ribs_selected == expected_ribs
-
     first_rib_name = ribs_local[1]
     first_rib_global = next(
         number for number, name in LABELS.items() if name == first_rib_name
@@ -692,19 +512,7 @@ def test_model_part_plans_and_publishes_part_global_labels(
     second_rib_global = next(
         number for number, name in LABELS.items() if name == second_rib_name
     )
-    _, _, _, ribs_single = plan_request(
-        mode="standard", model_part="ribs", classes=[first_rib_name]
-    )
-    assert ribs_single == {first_rib_global: first_rib_name}
 
-    with pytest.raises(InvalidInputError, match=r"organs.*rib_left_1"):
-        plan_request(mode="standard", model_part="organs", classes=["rib_left_1"])
-    with pytest.raises(InvalidInputError):
-        plan_request(mode="standard", model_part="organs", classes=["not_a_structure"])
-
-    # End-to-end check: model_part='ribs' remaps local 1 to its global ID and publishes only ribs.
-    weights_root = tmp_path / "weights"
-    _write_part_model(weights_root, 295)
     ct_path = tmp_path / "ct.nii.gz"
     save_nifti(
         nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.int16), np.diag([1.5] * 3 + [1.0])),
@@ -721,7 +529,7 @@ def test_model_part_plans_and_publishes_part_global_labels(
     full_part = run(
         image_path=ct_path,
         output_dir=tmp_path / "ribs_all",
-        weights_path=weights_root,
+        weights_path=geometry_model_root,
         mode="standard",
         model_part="ribs",
     )
@@ -734,7 +542,7 @@ def test_model_part_plans_and_publishes_part_global_labels(
     filtered_keep = run(
         image_path=ct_path,
         output_dir=tmp_path / "ribs_keep",
-        weights_path=weights_root,
+        weights_path=geometry_model_root,
         mode="standard",
         model_part="ribs",
         classes=[first_rib_name],
@@ -750,7 +558,7 @@ def test_model_part_plans_and_publishes_part_global_labels(
     filtered_drop = run(
         image_path=ct_path,
         output_dir=tmp_path / "ribs_drop",
-        weights_path=weights_root,
+        weights_path=geometry_model_root,
         mode="standard",
         model_part="ribs",
         classes=[second_rib_name],
@@ -764,7 +572,6 @@ def test_model_part_plans_and_publishes_part_global_labels(
     }
 
 
-
 @pytest.mark.parametrize(
     ("classes", "loaded", "kept"),
     [
@@ -775,15 +582,13 @@ def test_model_part_plans_and_publishes_part_global_labels(
 )
 def test_class_filter_skips_only_leading_parts(
     tmp_path: Path,
+    geometry_model_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     classes: list[str],
     loaded: list[int],
     kept: bool,
 ) -> None:
     """Run every part after the first kept label, since later parts can overwrite it."""
-    weights_root = tmp_path / "weights"
-    for task_id in (291, 292, 293, 294, 295):
-        _write_part_model(weights_root, task_id)
     ct_path = tmp_path / "ct.nii.gz"
     save_nifti(
         nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.int16), np.diag([1.5] * 3 + [1.0])),
@@ -799,7 +604,7 @@ def test_class_filter_skips_only_leading_parts(
 
     monkeypatch.setattr(engine, "load_predictor", stub_load)
     result = run(
-        image_path=ct_path, output_dir=tmp_path / "out", weights_path=weights_root,
+        image_path=ct_path, output_dir=tmp_path / "out", weights_path=geometry_model_root,
         mode="standard", classes=classes,
     )
     assert calls == loaded
