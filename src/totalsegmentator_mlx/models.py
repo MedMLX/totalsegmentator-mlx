@@ -49,12 +49,6 @@ TASK_SPACING: dict[int, float] = {
 }
 
 
-def check_precision(precision: str) -> None:
-    """Reject unsupported inference precision values before downloading weights."""
-    if precision not in PRECISIONS:
-        raise InvalidInputError(f"precision must be one of {', '.join(PRECISIONS)}")
-
-
 def model_labels(task_id: int) -> dict[int, str]:
     """Return a model's local label map; only the five parts need global remapping."""
     if task_id in PART_LABELS:
@@ -127,8 +121,29 @@ def missing_files(task_ids: tuple[int, ...], weights_path: PathLike | None) -> t
             for name in MODEL_FILES
         )
     root = Path(weights_path).expanduser()
-    paths = (model_folder(root, task_id) / name for task_id in task_ids for name in MODEL_FILES)
-    return tuple(path.as_posix() for path in paths if not path.is_file())
+    direct = root / "plans.json"
+    dataset = None
+    if direct.is_file():
+        try:
+            dataset = _dataset_id(read_object(direct))
+        except (AssetNotReadyError, ValueError):
+            return (direct.as_posix(),)
+    missing: list[str] = []
+    for task_id in task_ids:
+        if dataset is not None and dataset != f"Dataset{task_id}":
+            missing.extend((root / str(task_id) / name).as_posix() for name in MODEL_FILES)
+            continue
+        folder = model_folder(root, task_id)
+        paths = [folder / name for name in MODEL_FILES]
+        absent = [path for path in paths if not path.is_file() or not path.stat().st_size]
+        if absent:
+            missing.extend(path.as_posix() for path in absent)
+            continue
+        try:
+            validate_models(root, (task_id,))
+        except (AssetNotReadyError, ValueError):
+            missing.extend(path.as_posix() for path in paths[:2])
+    return tuple(missing)
 
 
 def model_folder(root: Path, task_id: int) -> Path:
@@ -149,25 +164,32 @@ def read_object(path: Path) -> dict[str, object]:
     return cast(dict[str, object], payload)
 
 
-def validate_metadata(folder: Path, task_id: int) -> None:
-    """Check Dataset ``task_id`` name, one CT channel and exact labels in metadata.
+def _dataset_id(plans: Mapping[str, object]) -> str:
+    return str(plans.get("dataset_name", "")).partition("_")[0]
 
-    This metadata check does not authenticate checkpoint identity or origin.
 
-    Raises:
-        AssetNotReadyError: ``plans.json`` or ``dataset.json`` is missing or does not match.
-        ValueError: Metadata is not valid JSON.
+def validate_folder(
+    root: Path, task_id: int, *, channel_name: str, expected_labels: Mapping[str, int] | None,
+) -> None:
+    """Check the dataset, its channel and the converted fold-0 files before loading.
+
+    A crop localizer may omit the label check when only its channel is specified.
     """
+    folder = model_folder(root, task_id)
     plans = read_object(folder / "plans.json")
     dataset = read_object(folder / "dataset.json")
-    labels = model_labels(task_id)
-    expected = {"background": 0, **{name: label for label, name in labels.items()}}
     if (
-        str(plans.get("dataset_name", "")).split("_")[0] != f"Dataset{task_id}"
-        or dataset.get("labels") != expected
-        or dataset.get("channel_names") != {"0": "CT"}
+        _dataset_id(plans) != f"Dataset{task_id}"
+        or dataset.get("channel_names") != {"0": channel_name}
+        or (expected_labels is not None and dataset.get("labels") != expected_labels)
     ):
-        raise AssetNotReadyError(f"Model must match Dataset{task_id}, its CT channel and labels")
+        raise AssetNotReadyError(
+            f"Model must match Dataset{task_id}, its {channel_name} channel and labels"
+        )
+    for name in MODEL_FILES[2:]:
+        path = folder / name
+        if not path.is_file() or not path.stat().st_size:
+            raise AssetNotReadyError(f"Missing or empty fold-0 checkpoint file: {path}")
 
 
 def validate_models(root: Path, task_ids: tuple[int, ...]) -> None:
@@ -178,9 +200,6 @@ def validate_models(root: Path, task_ids: tuple[int, ...]) -> None:
             ``state.json`` or ``weights.safetensors``.
     """
     for task_id in task_ids:
-        folder = model_folder(root, task_id)
-        validate_metadata(folder, task_id)
-        for name in MODEL_FILES[2:]:
-            path = folder / name
-            if not path.is_file():
-                raise AssetNotReadyError(f"Converted fold-0 checkpoint file is missing: {path}")
+        labels = model_labels(task_id)
+        expected = {"background": 0, **{name: label for label, name in labels.items()}}
+        validate_folder(root, task_id, channel_name="CT", expected_labels=expected)

@@ -164,7 +164,7 @@ def test_prepare_first_cleans_up_and_joins_worker_on_failure(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(engine, "load_predictor", fake_load)
         patch.setattr(engine, "_warm_up", fake_warm_up)
-        patch.setattr(engine, "_clear_mlx_cache", fake_clear)
+        patch.setattr(engine, "clear_mlx_cache", fake_clear)
         patch.setattr(engine, "_warmed", empty_warmed)
         expected_error: type[Exception] | None = (
             LoadFailure
@@ -487,6 +487,19 @@ def test_runs_download_only_the_models_they_use(
     )
 
 
+def test_local_dataset_only_satisfies_its_own_task(model_root: Path) -> None:
+    organs = model_root / "291"
+    local = {"weights_path": organs}
+    assert medmlx.missing_cached_files(arguments={**local, "model_part": "organs"}) == ()
+    assert medmlx.missing_cached_files(arguments=local)
+    assert medmlx.missing_cached_files(arguments={**local, "mode": "fast"})
+    (organs / "fold_0/checkpoint_final/weights.safetensors").write_bytes(b"")
+    assert medmlx.missing_cached_files(arguments={**local, "model_part": "organs"})
+    missing = medmlx.missing_cached_files(arguments=local)
+    assert len(set(missing)) == len(missing)
+    assert (organs / "292/plans.json").as_posix() in missing
+
+
 def test_run_batch_downloads_only_the_models_it_uses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ct_data: NDArray[np.float32],
 ) -> None:
@@ -627,7 +640,7 @@ def _write_part_model(root: Path, task_id: int) -> None:
     folder = root / str(task_id)
     checkpoint = folder / "fold_0" / "checkpoint_final"
     checkpoint.mkdir(parents=True)
-    (checkpoint / "weights.safetensors").touch()
+    (checkpoint / "weights.safetensors").write_bytes(b"weights")
     (checkpoint / "state.json").write_text("{}")
     (folder / "plans.json").write_text(json.dumps({"dataset_name": f"Dataset{task_id}_Test"}))
     labels = {"background": 0, **{name: number for number, name in model_labels(task_id).items()}}

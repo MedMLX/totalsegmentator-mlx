@@ -14,16 +14,16 @@ import nibabel as nib
 import numpy as np
 from medmlx_core.errors import InvalidInputError
 from medmlx_core.timing import measure_stage
-from medmlx_core.volumes import StoredScalar, Volume, read_volume
+from medmlx_core.volumes import read_volume
 
 from totalsegmentator_mlx.geometry import (
     Labels,
+    RestorationGrid,
+    Scan,
     canonical_ct,
     crop_ct,
     join_slabs,
-    load_ct,
     resample_ct,
-    restore_labels,
     source_labels,
     split_ct,
 )
@@ -35,6 +35,7 @@ from totalsegmentator_mlx.localization import (
     localization_mask,
 )
 from totalsegmentator_mlx.models import (
+    MODEL_FILES,
     TASK_SPACING,
     Mode,
     model_folder,
@@ -137,6 +138,8 @@ def _segment_grid(
     """
     _log.info("Preparing CT")
     canonical = canonical_ct(source)
+    grid = RestorationGrid.from_images(canonical, source)
+    del source
     run_ids = task_ids if kept is None else _from_first_kept_part(task_ids, kept)
     first_task = run_ids[0]
     spacing = TASK_SPACING[first_task]
@@ -144,7 +147,9 @@ def _segment_grid(
     @measure_stage("preprocessing")
     def prepare() -> tuple[nib.Nifti1Image, tuple[nib.Nifti1Image, ...]]:
         """Resample and check the model grid before prediction."""
+        nonlocal canonical
         prepared = resample_ct(canonical, spacing)
+        del canonical
         slabs = split_ct(prepared, force_split=force_split, multimodel=len(task_ids) > 1)
         if probabilities and len(slabs) != 1:
             raise InvalidInputError("probabilities require an unsplit input")
@@ -173,7 +178,7 @@ def _segment_grid(
         zooms = nib.Nifti1Image(labels, prepared.affine).header.get_zooms()
         labels = clean_body(labels, zooms)
     _log.info("Restoring source grid")
-    return restore_labels(labels, canonical, source), prediction
+    return grid.restore(labels), prediction
 
 
 def _same_path(first: Path, second: Path) -> bool:
@@ -183,11 +188,10 @@ def _same_path(first: Path, second: Path) -> bool:
     )
 
 
-@dataclass(frozen=True)
-class Request:
+@dataclass
+class Request(Scan):
     """Segmentation arguments checked by ``check_request``; model folders are not checked yet."""
 
-    image: Volume[StoredScalar]
     mode: Mode
     task_ids: tuple[int, ...]
     crop_task: int | None
@@ -289,7 +293,7 @@ def load_request(
         image = read_volume(image_path, role="image_path", dtype=None)
     task_ids, crop_task, roi, selected = plan
     return Request(
-        image=image,
+        _volume=image,
         mode=mode,
         task_ids=task_ids,
         crop_task=crop_task,
@@ -351,14 +355,7 @@ def check_models(
         InvalidInputError: An output is one of the model files.
     """
     validate_models(root, required_models(task_ids, crop_task))
-    filenames = (
-        "plans.json",
-        "dataset.json",
-        "conversion.json",
-        "fold_0/checkpoint_final/state.json",
-        "fold_0/checkpoint_final/weights.safetensors",
-        "fold_0/checkpoint_final.pth",
-    )
+    filenames = (*MODEL_FILES, "conversion.json", "fold_0/checkpoint_final.pth")
     folders = {model_folder(root, task) for task in TASK_SPACING}
     folders.update(root / str(task) for task in TASK_SPACING)
     assets = {folder / name for folder in folders for name in filenames}
@@ -401,11 +398,10 @@ def run_request(
     """
     task_ids, crop_task, roi = request.task_ids, request.crop_task, request.roi
     kept = request.selected if request.filter_labels else None
-    source = load_ct(request.image)
     prediction: NiftiPrediction | None = None
     if crop_task is None:
         result, prediction = _segment_grid(
-            source,
+            request.take(),
             root,
             task_ids,
             networks,
@@ -414,6 +410,7 @@ def run_request(
             kept=kept,
         )
     else:
+        source = request.take()
         _log.info("Localizing body" if roi is None else "Localizing ROI subset")
         rough, _ = _segment_grid(
             source, root, (crop_task,), networks, force_split=False, probabilities=False
@@ -445,10 +442,15 @@ def finish_labels(
 ) -> nib.Nifti1Image:
     """Apply the requested class filter and attach its global label table."""
     if filter_labels:
-        values = np.asanyarray(result.dataobj)
-        lookup = np.zeros(256, dtype=np.uint8)
-        indices = np.fromiter(selected, dtype=np.uint8, count=len(selected))
-        lookup[indices] = indices
-        result = nib.Nifti1Image(lookup[values], result.affine, result.header)
+        result = filter_mask(result, selected)
     add_label_table(result, selected)
     return result
+
+
+def filter_mask(result: nib.Nifti1Image, selected: dict[int, str]) -> nib.Nifti1Image:
+    """Zero labels outside the requested subset without changing the grid."""
+    values = np.asanyarray(result.dataobj)
+    lookup = np.zeros(256, dtype=np.uint8)
+    indices = np.fromiter(selected, dtype=np.uint8, count=len(selected))
+    lookup[indices] = indices
+    return nib.Nifti1Image(lookup[values], result.affine, result.header)

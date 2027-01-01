@@ -24,7 +24,7 @@ def ct_data() -> NDArray[np.float32]:
 
 @pytest.fixture
 def model_root(tmp_path: Path) -> Path:
-    """Model root with empty checkpoint files and matching metadata for every model used.
+    """Model root with placeholder checkpoint files and matching metadata for every model used.
 
     The folders pass admission (``validate_models``) but hold no real network, so tests
     must stub the engine.
@@ -45,7 +45,7 @@ def _write_model_root(root: Path) -> Path:
         folder = root / str(task_id)
         weights = folder / "fold_0" / "checkpoint_final" / "weights.safetensors"
         weights.parent.mkdir(parents=True)
-        weights.touch()
+        weights.write_bytes(b"weights")
         (weights.parent / "state.json").write_text("{}")
         (folder / "plans.json").write_text(json.dumps({"dataset_name": f"Dataset{task_id}_CT"}))
         (folder / "dataset.json").write_text(

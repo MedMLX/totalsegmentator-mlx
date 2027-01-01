@@ -15,11 +15,11 @@ from typing import TYPE_CHECKING, Literal, Self, TypedDict
 import nibabel as nib
 import numpy as np
 from medmlx_core.declarations import EstimateImage, ImageInput, ModelDeclaration, physical_extent_mm
-from medmlx_core.errors import AssetNotReadyError, InvalidInputError, ModelExecutionError
+from medmlx_core.errors import InvalidInputError, ModelExecutionError
 from medmlx_core.files import PathLike, input_file, output_targets, publish
 from medmlx_core.outputs import Artifact, OutputLabel, artifact
 from medmlx_core.outputs import RunResult as _RunResult
-from medmlx_core.postprocess import binary_mask_slices
+from medmlx_core.precision_tiers import parse_precision
 from medmlx_core.runtime import import_mlx
 from medmlx_core.timing import measure_stage
 from medmlx_core.volumes import read_volume
@@ -27,15 +27,16 @@ from medmlx_core.weights import model_folder as cached_model_folder
 from medmlx_core.weights import weights_revision
 from numpy.typing import NDArray
 
-from totalsegmentator_mlx.engine import runtime_lock
+from totalsegmentator_mlx.engine import clear_mlx_cache, runtime_lock
 from totalsegmentator_mlx.geometry import (
     Labels,
+    RestorationGrid,
+    Scan,
     canonical_ct,
-    load_ct,
-    restore_labels,
+    crop_ct,
+    resample_ct,
     source_labels,
 )
-from totalsegmentator_mlx.imageio import spatial_affine
 from totalsegmentator_mlx.localization import ROI_MARGIN_MM, clean_body, localization_mask
 from totalsegmentator_mlx.models import (
     MODES,
@@ -44,12 +45,11 @@ from totalsegmentator_mlx.models import (
     SOURCE_PROFILE,
     Mode,
     Precision,
-    check_precision,
     model_folder,
-    read_object,
+    validate_folder,
 )
 from totalsegmentator_mlx.output import add_label_table
-from totalsegmentator_mlx.resampling import linear_zoom
+from totalsegmentator_mlx.pipeline import filter_mask
 
 if TYPE_CHECKING:
     from nnunet_mlx import ModelFolderPredictor
@@ -500,93 +500,14 @@ def task_declaration(base: ModelDeclaration, module_name: str) -> ModelDeclarati
     return declaration
 
 
-def _preserve_float_mri(image: nib.Nifti1Image, modality: Literal["CT", "MRI"]) -> bool:
+def _preserve_float_mri(scan: Scan, modality: Literal["CT", "MRI"]) -> bool:
     if modality != "MRI":
         return False
-    arr = np.asanyarray(image.dataobj)
+    arr = scan.image.data
     if arr.dtype.kind != "f":
         return False
     span = float(np.max(arr) - np.min(arr)) if arr.size else 0.0
     return span <= 50.0
-
-
-def _resample_image(
-    canonical: nib.Nifti1Image,
-    target_spacing: tuple[float, float, float],
-    *,
-    preserve_float: bool,
-) -> nib.Nifti1Image:
-    spacing = np.asarray(canonical.header.get_zooms()[:3], dtype=np.float64)
-    target = np.asarray(target_spacing, dtype=np.float64)
-    factors = spacing / target
-    shape = np.rint(np.asarray(canonical.shape) * factors)
-    if np.any(shape < 1):
-        raise InvalidInputError(
-            f"Image field of view is too small for the {target_spacing} mm model grid"
-        )
-    data = np.asanyarray(canonical.dataobj)
-    if np.allclose(spacing, target, rtol=0.0, atol=1e-6):
-        staged: NDArray[np.float32] | NDArray[np.int32] = (
-            data.astype(np.float32) if preserve_float else data.astype(np.int32)
-        )
-    elif preserve_float:
-        staged = linear_zoom(data, factors, truncate=False).astype(np.float32)
-    else:
-        staged = linear_zoom(data, factors, truncate=True)
-    affine = np.array(canonical.affine, copy=True)
-    affine[:3, :3] /= factors
-    return nib.Nifti1Image(staged, affine)
-
-
-def _crop_volume(
-    source: nib.Nifti1Image,
-    mask: NDArray[np.bool_],
-    margin_mm: float,
-    *,
-    preserve_float: bool,
-) -> tuple[nib.Nifti1Image, tuple[slice, slice, slice]]:
-    affine = spatial_affine(source)
-    zooms = np.linalg.norm(affine[:3, :3], axis=0)
-    margin = (np.full(3, margin_mm) / zooms).astype(int)
-    bounds = binary_mask_slices(mask)
-    if bounds is None:
-        raise IndexError("Cannot crop image to an empty mask")
-    lower = [max(0, s.start - pad) for s, pad in zip(bounds, margin, strict=True)]
-    upper = [
-        min(size, s.stop + pad) for s, pad, size in zip(bounds, margin, mask.shape, strict=True)
-    ]
-    box = (slice(lower[0], upper[0]), slice(lower[1], upper[1]), slice(lower[2], upper[2]))
-    raw = np.asanyarray(source.dataobj)[box]
-    values = raw.astype(np.float32) if preserve_float else raw.astype(np.int32)
-    shifted = np.array(affine, dtype=np.float64, copy=True)
-    shifted[:3, 3] = (shifted @ np.array([*lower, 1], dtype=np.float64))[:3]
-    return nib.Nifti1Image(values, shifted), box
-
-
-def _validate_subtask_folder(
-    root: Path,
-    task_id: int,
-    *,
-    channel_name: ChannelName,
-    expected_labels: Mapping[str, int] | None,
-) -> Path:
-    folder = model_folder(root, task_id)
-    plans = read_object(folder / "plans.json")
-    dataset = read_object(folder / "dataset.json")
-    if (
-        str(plans.get("dataset_name", "")).split("_")[0] != f"Dataset{task_id}"
-        or dataset.get("channel_names") != {"0": channel_name}
-        or (expected_labels is not None and dataset.get("labels") != dict(expected_labels))
-    ):
-        raise AssetNotReadyError(
-            f"Model folder {folder} must match Dataset{task_id} ({channel_name})"
-        )
-    checkpoint = folder / "fold_0" / "checkpoint_final"
-    for name in ("state.json", "weights.safetensors"):
-        path = checkpoint / name
-        if not path.is_file():
-            raise AssetNotReadyError(f"Converted fold-0 checkpoint file is missing: {path}")
-    return folder
 
 
 def _source_profile(task_id: int) -> str:
@@ -609,7 +530,7 @@ class _SubtaskNetworks:
         precision: Precision,
         retain: bool,
     ) -> None:
-        check_precision(precision)
+        parse_precision(precision, PRECISIONS)
         if weights_path is None:
             import_mlx()
         self.folder = cached_model_folder(model_id, weights_path)
@@ -654,6 +575,7 @@ class _SubtaskNetworks:
                         compile_models=False,
                         accumulation="nnunet-fp16",
                     )
+                del bundle
                 if self._retain:
                     self._loaded[key] = predictor
             try:
@@ -662,22 +584,13 @@ class _SubtaskNetworks:
                 return np.asanyarray(predicted.dataobj, dtype=np.uint8)
             finally:
                 if not self._retain:
-                    self._loaded.pop(key, None)
-                    _clear_mlx()
+                    del predictor
+                    clear_mlx_cache()
 
     def close(self) -> None:
         with runtime_lock:
             self._loaded.clear()
-            _clear_mlx()
-
-
-def _clear_mlx() -> None:
-    import sys
-
-    if "mlx.core" in sys.modules:
-        import mlx.core as mx
-
-        mx.clear_cache()
+            clear_mlx_cache()
 
 
 def _apply_remap(local: Labels, remap: Mapping[int, int] | None) -> Labels:
@@ -694,7 +607,7 @@ _CT_BODY_TASKS = ((299,), (300,))
 
 
 def _segment_single_grid(
-    source: nib.Nifti1Image,
+    scan: Scan,
     root: Path,
     task_ids: tuple[int, ...],
     networks: _SubtaskNetworks,
@@ -704,13 +617,31 @@ def _segment_single_grid(
     step_fraction: float,
     preserve_float: bool,
     remaps: Mapping[int, Mapping[int, int]] | None,
+    crop_mask: NDArray[np.bool_] | None = None,
+    margin_mm: float = ROI_MARGIN_MM,
+    intermediate: bool = False,
 ) -> nib.Nifti1Image:
+    """Segment the localized region or the whole scan and restore the original grid."""
+    source = scan.take()
+    crop = None
+    if crop_mask is not None:
+        if crop_mask.any():
+            cropped, box = crop_ct(source, crop_mask, margin_mm, preserve_float=preserve_float)
+            crop = source, box
+            source = cropped
+            del cropped
+        elif not intermediate:
+            # Upstream skips only a final empty crop. Intermediate localizers
+            # such as craniofacial structures for teeth still see the full scan.
+            return nib.Nifti1Image(np.zeros(source.shape, dtype=np.uint8), source.affine)
     canonical = canonical_ct(source)
     prepared = (
         canonical
         if spacing_xyz is None
-        else _resample_image(canonical, spacing_xyz, preserve_float=preserve_float)
+        else resample_ct(canonical, spacing_xyz, preserve_float=preserve_float)
     )
+    grid = RestorationGrid.from_images(canonical, source)
+    del source, canonical
     combined = np.zeros(prepared.shape, dtype=np.uint8, order="F")
     for task_id in task_ids:
         folder = model_folder(root, task_id)
@@ -728,7 +659,13 @@ def _segment_single_grid(
         # Upstream cleans the CT body task's components on the model grid before restoration.
         zooms = nib.Nifti1Image(combined, prepared.affine).header.get_zooms()
         combined = clean_body(combined, zooms)
-    return restore_labels(combined, canonical, source)
+    result = grid.restore(combined)
+    if crop is None:
+        return result
+    original, box = crop
+    full = np.zeros(original.shape, dtype=np.uint8)
+    full[box] = np.asanyarray(result.dataobj)
+    return source_labels(full, original)
 
 
 def _publish_subtask(
@@ -777,7 +714,7 @@ def _check_input_and_targets(
     output_dir: PathLike,
     *,
     overwrite: bool,
-) -> tuple[nib.Nifti1Image, dict[str, Path]]:
+) -> tuple[Scan, dict[str, Path]]:
     image = input_file("image_path", image_path)
     if not image.name.lower().endswith((".nii", ".nii.gz")):
         raise InvalidInputError(f"image_path must be a .nii or .nii.gz file: {image}")
@@ -786,7 +723,7 @@ def _check_input_and_targets(
     targets = output_targets(
         output_dir, {"mask": "mask.nii.gz"}, overwrite=overwrite, inputs=[image]
     )
-    return load_ct(volume), targets
+    return Scan(volume), targets
 
 
 def _validate_spec_folders(spec: SubtaskSpec, root: Path) -> None:
@@ -794,11 +731,11 @@ def _validate_spec_folders(spec: SubtaskSpec, root: Path) -> None:
         _validate_spec_folders(spec.crop_spec, root)
     elif spec.crop_task_id is not None:
         crop_ch = spec.crop_channel_name or spec.channel_name
-        _validate_subtask_folder(
+        validate_folder(
             root, spec.crop_task_id, channel_name=crop_ch, expected_labels=None
         )
     for task_id in spec.task_ids:
-        _validate_subtask_folder(
+        validate_folder(
             root,
             task_id,
             channel_name=spec.channel_name,
@@ -808,64 +745,42 @@ def _validate_spec_folders(spec: SubtaskSpec, root: Path) -> None:
 
 def _predict_spec_image(
     spec: SubtaskSpec,
-    source: nib.Nifti1Image,
+    source: Scan,
     root: Path,
     networks: _SubtaskNetworks,
+    *,
+    intermediate: bool = False,
 ) -> nib.Nifti1Image:
     preserve_float = _preserve_float_mri(source, spec.modality)
-    if spec.crop_spec is None and spec.crop_task_id is None:
-        return _segment_single_grid(
-            source,
-            root,
-            spec.task_ids,
-            networks,
-            configuration=spec.configuration,
-            spacing_xyz=spec.spacing_xyz,
-            step_fraction=spec.step_fraction,
-            preserve_float=preserve_float,
-            remaps=spec.label_remaps,
-        )
+
+    rough = None
     if spec.crop_spec is not None:
-        rough = _predict_spec_image(spec.crop_spec, source, root, networks)
-    else:
-        assert spec.crop_task_id is not None
-        # Upstream tiles the total and total_mr models with step 0.8 and every other task,
-        # including the body crop model, with 0.5.
+        rough = _predict_spec_image(
+            spec.crop_spec, Scan(source.image), root, networks, intermediate=True
+        )
+    elif spec.crop_task_id is not None:
         crop_step = 0.8 if spec.crop_task_id in (297, 298, 852, 853) else 0.5
         rough = _segment_single_grid(
-            source,
-            root,
-            (spec.crop_task_id,),
-            networks,
+            Scan(source.image), root, (spec.crop_task_id,), networks,
             configuration="3d_fullres",
             spacing_xyz=(spec.crop_spacing, spec.crop_spacing, spec.crop_spacing),
-            step_fraction=crop_step,
-            preserve_float=preserve_float,
-            remaps=None,
+            step_fraction=crop_step, preserve_float=preserve_float, remaps=None,
         )
-    mask = localization_mask(np.asanyarray(rough.dataobj), set(spec.crop_roi_ids))
-    if not mask.any():
-        return nib.Nifti1Image(np.zeros(source.shape, dtype=np.uint8), source.affine)
-    cropped, box = _crop_volume(source, mask, spec.crop_margin_mm, preserve_float=preserve_float)
-    part = _segment_single_grid(
-        cropped,
-        root,
-        spec.task_ids,
-        networks,
-        configuration=spec.configuration,
-        spacing_xyz=spec.spacing_xyz,
-        step_fraction=spec.step_fraction,
-        preserve_float=preserve_float,
-        remaps=spec.label_remaps,
+    mask = None if rough is None else localization_mask(
+        np.asanyarray(rough.dataobj), set(spec.crop_roi_ids)
     )
-    full = np.zeros(source.shape, dtype=np.uint8)
-    full[box] = np.asanyarray(part.dataobj)
-    return source_labels(full, source)
+    return _segment_single_grid(
+        source, root, spec.task_ids, networks,
+        configuration=spec.configuration, spacing_xyz=spec.spacing_xyz,
+        step_fraction=spec.step_fraction, preserve_float=preserve_float,
+        remaps=spec.label_remaps, crop_mask=mask, margin_mm=spec.crop_margin_mm,
+        intermediate=intermediate,
+    )
 
 
 def _segment_spec(
     spec: SubtaskSpec,
-    source: nib.Nifti1Image,
+    source: Scan,
     targets: dict[str, Path],
     networks: _SubtaskNetworks,
     *,
@@ -966,7 +881,7 @@ def _mr_task_ids(mode: Mode, roi: Mapping[int, str] | None) -> tuple[int, ...]:
 
 def validate_arguments(*, precision: Precision, overwrite: object, **_: object) -> None:
     """Check the shared subtask options without opening a scan or checkpoint."""
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     if type(overwrite) is not bool:
         raise InvalidInputError("overwrite must be boolean")
 
@@ -1031,7 +946,7 @@ def validate_mr_arguments(
     precision: Precision, **_: object,
 ) -> None:
     """Verify MRI label selection and resolution before inference."""
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     _mr_options(mode, classes, roi_subset)
 
 
@@ -1047,7 +962,7 @@ def _mr_options(
 
 
 def _segment_mr(
-    source: nib.Nifti1Image,
+    source: Scan,
     targets: dict[str, Path],
     networks: _SubtaskNetworks,
     *,
@@ -1070,43 +985,28 @@ def _segment_mr(
         853: _expected_labels_from_map(MR_LABELS),
     }
     if roi is not None:
-        _validate_subtask_folder(root, 852, channel_name="MR", expected_labels=expected_map[852])
+        validate_folder(root, 852, channel_name="MR", expected_labels=expected_map[852])
     for tid in task_ids:
-        _validate_subtask_folder(root, tid, channel_name="MR", expected_labels=expected_map[tid])
+        validate_folder(root, tid, channel_name="MR", expected_labels=expected_map[tid])
 
     preserve_float = _preserve_float_mri(source, "MRI")
-    if roi is None:
-        result = _segment_single_grid(
-            source, root, task_ids, networks, configuration="3d_fullres",
-            spacing_xyz=(spacing, spacing, spacing), step_fraction=0.8,
-            preserve_float=preserve_float, remaps=part_remaps if mode == "standard" else None,
-        )
-    else:
+
+    mask = None
+    if roi is not None:
         rough = _segment_single_grid(
-            source, root, (852,), networks, configuration="3d_fullres",
+            Scan(source.image), root, (852,), networks, configuration="3d_fullres",
             spacing_xyz=(3.0, 3.0, 3.0), step_fraction=0.8,
             preserve_float=preserve_float, remaps=None,
         )
         mask = localization_mask(np.asanyarray(rough.dataobj), set(roi))
-        if not mask.any():
-            result = nib.Nifti1Image(np.zeros(source.shape, dtype=np.uint8), source.affine)
-        else:
-            cropped, box = _crop_volume(source, mask, ROI_MARGIN_MM, preserve_float=preserve_float)
-            part = _segment_single_grid(
-                cropped, root, task_ids, networks, configuration="3d_fullres",
-                spacing_xyz=(spacing, spacing, spacing), step_fraction=0.8,
-                preserve_float=preserve_float, remaps=part_remaps if mode == "standard" else None,
-            )
-            full = np.zeros(source.shape, dtype=np.uint8)
-            full[box] = np.asanyarray(part.dataobj)
-            result = source_labels(full, source)
-
+    result = _segment_single_grid(
+        source, root, task_ids, networks, configuration="3d_fullres",
+        spacing_xyz=(spacing, spacing, spacing), step_fraction=0.8,
+        preserve_float=preserve_float, remaps=part_remaps if mode == "standard" else None,
+        crop_mask=mask,
+    )
     if filter_labels:
-        values = np.asanyarray(result.dataobj)
-        lookup = np.zeros(256, dtype=np.uint8)
-        indices = np.fromiter(selected, dtype=np.uint8, count=len(selected))
-        lookup[indices] = indices
-        result = nib.Nifti1Image(lookup[values], result.affine, result.header)
+        result = filter_mask(result, selected)
 
     return _publish_subtask(
         result, targets, selected, MR_LABELS,
@@ -1164,8 +1064,16 @@ def run_mr(
 
     Args:
         image_path: Finite 3D NIfTI-1 or NIfTI-2 MRI (``.nii`` or ``.nii.gz``).
+        output_dir: Folder for the source-grid label map ``mask.nii.gz``.
+        weights_path: Converted model folder. Omit to use the cached or downloaded weights.
+        classes: Keep only these canonical structure names after segmentation.
+        mode: Use ``standard`` (1.5 mm), ``fast`` (3 mm) or ``coarse`` (6 mm).
+        roi_subset: Localize these structures at 3 mm and segment the crop with
+            a 20 mm margin. Mutually exclusive with ``classes``.
+        overwrite: Replace an existing mask when true.
+        precision: Use ``source-fp32``, ``fast-fp32`` or ``fast-fp16``.
     """
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     roi, selected, task_ids = _mr_options(mode, classes, roi_subset)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
     with closing(_SubtaskNetworks(
@@ -1751,6 +1659,11 @@ def run_body(
     Args:
         image_path: Finite 3D NIfTI-1 or NIfTI-2 CT (``.nii`` or ``.nii.gz``) in
             Hounsfield units.
+        output_dir: Folder for the source-grid label map ``mask.nii.gz``.
+        weights_path: Converted model folder. Omit to use the cached or downloaded weights.
+        mode: Use ``standard`` (1.5 mm) or ``fast`` (6 mm).
+        overwrite: Replace an existing mask when true.
+        precision: Use ``source-fp32``, ``fast-fp32`` or ``fast-fp16``.
     """
     return _run_spec(
         _body_spec_for_mode("CT", mode),
@@ -1785,6 +1698,11 @@ def run_body_mr(
 
     Args:
         image_path: Finite 3D NIfTI-1 or NIfTI-2 MRI (``.nii`` or ``.nii.gz``).
+        output_dir: Folder for the source-grid label map ``mask.nii.gz``.
+        weights_path: Converted model folder. Omit to use the cached or downloaded weights.
+        mode: Use ``standard`` (1.5 mm) or ``fast`` (6 mm).
+        overwrite: Replace an existing mask when true.
+        precision: Use ``source-fp32``, ``fast-fp32`` or ``fast-fp16``.
     """
     return _run_spec(
         _body_spec_for_mode("MRI", mode),
@@ -1831,7 +1749,7 @@ def _run_spec(
     precision: Precision = PRECISION,
 ) -> SubtaskRunResult:
     """Segment one scan, reading it before weights are downloaded or loaded."""
-    check_precision(precision)
+    parse_precision(precision, PRECISIONS)
     source, targets = _check_input_and_targets(image_path, output_dir, overwrite=overwrite)
     with closing(_SubtaskNetworks(
         spec.model_id, weights_path=weights_path, precision=precision, retain=False
@@ -1876,6 +1794,10 @@ def _make_runner(
 
     Args:
         image_path: Finite 3D NIfTI-1 or NIfTI-2 {spec.modality} (``.nii`` or ``.nii.gz``){units}.
+        output_dir: Folder for the source-grid label map ``mask.nii.gz``.
+        weights_path: Converted model folder. Omit to use the cached or downloaded weights.
+        overwrite: Replace an existing mask when true.
+        precision: Use ``source-fp32``, ``fast-fp32`` or ``fast-fp16``.
     """
     _load.__doc__ = f"Load TotalSegmentator ``{spec.task_name}`` once for sequential scans."
     return _run, _load

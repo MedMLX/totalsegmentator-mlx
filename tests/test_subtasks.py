@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import tomllib
+import weakref
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -42,6 +43,8 @@ def _patch_nnunet(
     monkeypatch: pytest.MonkeyPatch,
     predict_fn: Callable[[int, nib.Nifti1Image], NDArray[np.uint8]],
     profiles: list[object] | None = None,
+    *,
+    references: list[weakref.ReferenceType[object]] | None = None,
 ) -> None:
     """Stub the external nnunet_mlx boundary without touching subtask internals."""
 
@@ -53,6 +56,8 @@ def _patch_nnunet(
     class StubPredictor:
         def __init__(self, bundle: _StubBundle, **_kwargs: object) -> None:
             self._task_id = bundle.task_id
+            if references is not None:
+                references.extend((weakref.ref(self), weakref.ref(bundle)))
 
         def predict_nifti(self, image: nib.Nifti1Image) -> nib.Nifti1Image:
             return nib.Nifti1Image(predict_fn(self._task_id, image), image.affine)
@@ -72,7 +77,7 @@ def _write_subtask_folder(
     folder = root / str(task_id)
     checkpoint = folder / "fold_0" / "checkpoint_final"
     checkpoint.mkdir(parents=True)
-    (checkpoint / "weights.safetensors").touch()
+    (checkpoint / "weights.safetensors").write_bytes(b"weights")
     (checkpoint / "state.json").write_text("{}")
     (folder / "plans.json").write_text(json.dumps({"dataset_name": f"Dataset{task_id}_Test"}))
     (folder / "dataset.json").write_text(
@@ -361,10 +366,12 @@ def test_headneck_muscles_merges_two_parts_and_teeth_runs_two_stage_crop(
     )
     called: list[int] = []
 
+    skull_found = True
+
     def predict(task_id: int, image: nib.Nifti1Image) -> NDArray[np.uint8]:
         called.append(task_id)
         out = np.zeros(image.shape, dtype=np.uint8)
-        if task_id == 298:
+        if task_id == 298 and skull_found:
             out[2:6, 2:6, 2:6] = 91  # skull
             out[1:3, 1:3, 1:3] = 50  # vertebrae_C1
         elif task_id == 778:
@@ -377,13 +384,20 @@ def test_headneck_muscles_merges_two_parts_and_teeth_runs_two_stage_crop(
             out[:16, :16, :16] = 11  # upper_right_central_incisor_fdi11
         return out
 
-    _patch_nnunet(monkeypatch, predict)
+    references: list[weakref.ReferenceType[object]] = []
 
+    def check_released() -> None:
+        assert all(ref() is None for ref in references)
+        references.clear()
+
+    _patch_nnunet(monkeypatch, predict, references=references)
+    monkeypatch.setattr("mlx.core.clear_cache", check_released)
     hn = subtasks.run_headneck_muscles(
         image_path=ct, output_dir=tmp_path / "hn_out", weights_path=root
     )
     hn_mask = np.asanyarray(load_nifti(hn["outputs"]["mask"]).dataobj, dtype=np.uint8)
     assert called == [298, 778, 779]
+    assert not references
     assert {1, 23}.issubset(set(np.unique(hn_mask).tolist()))
 
     called.clear()
@@ -391,6 +405,21 @@ def test_headneck_muscles_merges_two_parts_and_teeth_runs_two_stage_crop(
     teeth_mask = np.asanyarray(load_nifti(teeth["outputs"]["mask"]).dataobj, dtype=np.uint8)
     assert called == [298, 115, 113]
     assert 11 in set(np.unique(teeth_mask).tolist())
+
+    skull_found = False
+    called.clear()
+    fallback = subtasks.run_teeth(
+        image_path=ct, output_dir=tmp_path / "no_skull", weights_path=root
+    )
+    assert called == [298, 115, 113]
+    assert 11 in np.asanyarray(load_nifti(fallback["outputs"]["mask"]).dataobj)
+
+    called.clear()
+    final = subtasks.run_craniofacial_structures(
+        image_path=ct, output_dir=tmp_path / "direct", weights_path=root
+    )
+    assert called == [298]
+    assert not np.any(np.asanyarray(load_nifti(final["outputs"]["mask"]).dataobj))
 
 
 def test_subtask_prediction_waits_for_the_total_networks_lock(

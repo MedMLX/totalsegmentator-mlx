@@ -128,7 +128,7 @@ class Networks:
         """Release every retained network and MLX's free-buffer cache."""
         with runtime_lock:
             self._loaded.clear()
-            _clear_mlx_cache()
+            clear_mlx_cache()
 
     def _network(self, key: NetworkKey) -> ModelFolderPredictor:
         predictor = self._loaded.get(key)
@@ -141,10 +141,10 @@ class Networks:
     def _release(self, key: NetworkKey) -> None:
         if not self._retain:
             self._loaded.pop(key, None)
-            _clear_mlx_cache()
+            clear_mlx_cache()
 
 
-def _clear_mlx_cache() -> None:
+def clear_mlx_cache() -> None:
     """Return MLX's free buffers to the system; a no-op before MLX is imported."""
     if "mlx.core" in sys.modules:
         import mlx.core as mx
