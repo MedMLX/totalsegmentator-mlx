@@ -226,7 +226,7 @@ def test_probability_job_matches_legacy_file_path_without_writing_a_ct(
     from nnunet_mlx.storage.imageio import require_matching_geometry
 
     from totalsegmentator_mlx import engine
-    from totalsegmentator_mlx.geometry import canonical_ct, resample_ct, restore_labels
+    from totalsegmentator_mlx.geometry import RestorationGrid, canonical_ct, resample_ct
 
     root, task = tmp_path / "probability_models", 297
     _write_synthetic_model(root, task, "Dataset297_TotalSegmentator_total_3mm_1559subj",
@@ -243,7 +243,9 @@ def test_probability_job_matches_legacy_file_path_without_writing_a_ct(
         incoming, tmp_path / "legacy", save_probabilities=True, overwrite=False
     )
     expected_local = load_nifti(tmp_path / "legacy/case.nii.gz")
-    expected = restore_labels(np.asarray(expected_local.dataobj, dtype=np.uint8), canonical, source)
+    expected = RestorationGrid.from_images(canonical, source).restore(
+        np.asarray(expected_local.dataobj, dtype=np.uint8)
+    )
     source_file = tmp_path / "ct.nii.gz"
     save_nifti(source, source_file)
     save = cast(Callable[[nib.Nifti1Image, str | Path], None], vars(FileBasedImage)["to_filename"])
