@@ -12,9 +12,7 @@ required-markers = [
 ]
 
 [manifest]
-constraints = [
-    { name = "filelock", specifier = ">=4.3.0" },
-]
+constraints = [{ name = "filelock", specifier = ">=4.3.0" }]
 
 [[package]]
 name = "annotated-doc"
@@ -557,7 +555,7 @@ wheels = [
 
 [[package]]
 name = "totalsegmentator-mlx"
-version = "0.6.2"
+version = "0.6.3"
 source = { editable = "." }
 dependencies = [
     { name = "medmlx-core", extra = ["nifti"] },
